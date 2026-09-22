@@ -40,6 +40,7 @@ dependencies = [
     { name = "muotti", extra = ["pydantic"] },
     { name = "peritype" },
     { name = "pydantic" },
+    { name = "saihai" },
     { name = "soupape" },
 ]
 
@@ -51,6 +52,7 @@ requires-dist = [
     { name = "muotti", extras = ["pydantic"], specifier = ">=0.1.0" },
     { name = "peritype", specifier = ">=0.8.0" },
     { name = "pydantic", specifier = ">=2.12.5" },
+    { name = "saihai", specifier = ">=0.1.0" },
     { name = "soupape", specifier = ">=0.10.0" },
 ]
 
@@ -684,6 +686,20 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/3d/02/7f10ef4700bc223c30a3fdd10631a29830c45524b810a3c7ed947af64591/ruff-0.16.8-py3-none-win32.whl", hash = "sha256:55793ba85c69921e89be061426d91a78652d6e50317c962240922747a4eb713f", size = 10093472, upload-time = "2026-09-16T15:54:37.47Z" },
     { url = "https://files.pythonhosted.org/packages/1e/5d/a509c07d714b6da88f2c518b4637cf6f1d46b074be8f0f1e5fb9ff5126fe/ruff-0.16.8-py3-none-win_amd64.whl", hash = "sha256:a6b85621fd3c81e31fc5f5add09c9c078b430db3595ca632efafdec9e64ebfaa", size = 10586899, upload-time = "2026-09-16T15:54:40.488Z" },
     { url = "https://files.pythonhosted.org/packages/fe/a0/50787329e4f20bf9dc9f6230015d46ec69c51a97ace5bc202dae4755365d/ruff-0.16.8-py3-none-win_arm64.whl", hash = "sha256:d075e820af612102ce217f07cc93e69f9490b10ec13ea85fa87bd03d996cef8a", size = 10386316, upload-time = "2026-09-16T15:54:43.332Z" },
+]
+
+[[package]]
+name = "saihai"
+version = "0.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "escondite" },
+    { name = "hafersack" },
+    { name = "peritype" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/d0/25/8c7133d83e294d764a8598d9b9918fa1f28e5f3b0808f1d8584b4d292c28/saihai-0.1.0.tar.gz", hash = "sha256:56ba2302fa3e6ade58c55c207a7161da8ddbf21d8193baedba76a4e1bc3a06f3", size = 8182, upload-time = "2026-09-18T19:33:16.158Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a1/41/7fee804f14ad0eb6b33c6a476dca2b80e88d164558c58b8207cd4d9ad2af/saihai-0.1.0-py3-none-any.whl", hash = "sha256:e35acddacafa5a44f6f2701de9e812a96ee9e3afa55f0371d2be38cd21f92334", size = 9604, upload-time = "2026-09-18T19:33:15.345Z" },
 ]
 
 [[package]]

@@ -2,7 +2,7 @@ from collections.abc import Callable, Sequence
 from typing import Any, override
 
 from escondite import Cache
-from soupape import ServiceCollection, injectable
+from soupape import ServiceCollection
 
 from bolinette.core import CoreExtension, meta
 from bolinette.core.commands import command
@@ -62,11 +62,11 @@ class WebExtension(Extension):
 
     @override
     def register_services(self, services: ServiceCollection, cache: Cache) -> None:
-        injectable.singleton(WebResources, cache=cache)
-        injectable.singleton(AsgiApplication, cache=cache)
-        injectable.singleton(WebSocketHandler, cache=cache)
-        injectable.singleton(WebSocketContext, cache=cache)
-        injectable.singleton(AuthProviders, cache=cache)
+        services.add_singleton(WebResources)
+        services.add_singleton(AsgiApplication)
+        services.add_singleton(WebSocketHandler)
+        services.add_singleton(WebSocketContext)
+        services.add_singleton(AuthProviders)
 
         command(new_rsa_key, "auth new rsa", "Creates a new RSA key pair", cache=cache, run_startup=False)
         command(

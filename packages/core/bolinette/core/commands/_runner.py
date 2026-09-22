@@ -1,10 +1,15 @@
+from escondite import Cache
+from saihai import CommandParser, ParsedCommand
 from soupape import AsyncInjector
 
-from bolinette.core.commands import CommandParser
-from bolinette.core.commands._meta import ParsedParams, RunnableCommand
+from bolinette.core.commands._meta import RUN_STARTUP_EXTRA, ParsedParams
 
 
-def _make_params_resolver(cmd: RunnableCommand):
+def resolve_command_parser(cache: Cache) -> CommandParser:
+    return CommandParser(cache, prog="blnt", description="Bolinette Framework")
+
+
+def _make_params_resolver(cmd: ParsedCommand):
     def _resolve_params() -> ParsedParams:
         return ParsedParams({**cmd.args})
 
@@ -16,10 +21,14 @@ class CommandRunner:
         self._injector = injector
         self._parser = parser
 
-    def parse(self, args: list[str]) -> RunnableCommand:
+    def parse(self, args: list[str]) -> ParsedCommand:
         return self._parser.parse_command(args)
 
-    async def run(self, cmd: RunnableCommand) -> int | None:
+    @staticmethod
+    def runs_startup(cmd: ParsedCommand) -> bool:
+        return bool(cmd.meta.extras.get(RUN_STARTUP_EXTRA, True))
+
+    async def run(self, cmd: ParsedCommand) -> int | None:
         async with self._injector.get_scoped_injector() as scope:
             scope.services.add_scoped(_make_params_resolver(cmd))
             return await scope.call(cmd.func)

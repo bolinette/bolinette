@@ -3,7 +3,7 @@ from typing import override
 
 from escondite import Cache
 from muotti import mapping_protocol
-from soupape import ServiceCollection, injectable
+from soupape import ServiceCollection
 
 from bolinette.core import CoreExtension, startup
 from bolinette.core.commands import command
@@ -30,9 +30,9 @@ class DataExtension(Extension):
 
     @override
     def register_services(self, services: ServiceCollection, cache: Cache) -> None:
-        injectable.singleton(DatabaseManager, cache=cache)
-        injectable.singleton(EntityManager, cache=cache)
-        injectable.scoped(AsyncTransaction, cache=cache)
+        services.add_singleton(DatabaseManager)
+        services.add_singleton(EntityManager)
+        services.add_scoped(AsyncTransaction)
         register_relational_services(services, cache)
 
         mapping_protocol(SqlAlchemyProtocol, cache=cache)

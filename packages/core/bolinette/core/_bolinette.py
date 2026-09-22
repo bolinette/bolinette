@@ -84,7 +84,7 @@ class Bolinette:
         except Exception as err:
             await self._dispatch_error(err)
             raise
-        if cmd.run_startup:
+        if self._command_runner.runs_startup(cmd):
             await self.startup()
         try:
             return await self._command_runner.run(cmd)

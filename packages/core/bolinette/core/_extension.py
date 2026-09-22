@@ -13,10 +13,10 @@ from muotti import (
     mapping_protocol,
 )
 from muotti.pydantic import PydanticProtocol
-from soupape import ServiceCollection, injectable
+from soupape import ServiceCollection
 
 from bolinette.core._logging import resolve_logger
-from bolinette.core.commands import CommandParser, CommandRunner, command
+from bolinette.core.commands import CommandRunner, command, resolve_command_parser
 from bolinette.core.commands._bundled import (
     create_app_file,
     create_dunder_init,
@@ -69,17 +69,17 @@ class CoreExtension(Extension):
 
         config_section(CoreConfigSection, "core")
 
-        injectable.singleton(_make_cache_resolver(cache), cache=cache)
-        injectable.singleton(_make_instance_resolver(ConfigurationOptions, self._options), cache=cache)
-        injectable.singleton(Configuration, cache=cache)
-        injectable.singleton(resolve_config_section, cache=cache)
-        injectable.singleton(EventDispatcher, cache=cache)
-        injectable.singleton(resolve_logger, cache=cache)
-        injectable.singleton(CommandParser, cache=cache)
-        injectable.singleton(CommandRunner, cache=cache)
-        injectable.singleton(Bolinette, cache=cache)
+        services.add_singleton(_make_cache_resolver(cache))
+        services.add_singleton(_make_instance_resolver(ConfigurationOptions, self._options))
+        services.add_singleton(Configuration)
+        services.add_singleton(resolve_config_section)
+        services.add_singleton(EventDispatcher)
+        services.add_singleton(resolve_logger)
+        services.add_singleton(resolve_command_parser)
+        services.add_singleton(CommandRunner)
+        services.add_singleton(Bolinette)
 
-        injectable.singleton(resolve_mapper, cache=cache)
+        services.add_singleton(resolve_mapper)
         mapping_protocol(PydanticProtocol, cache=cache)
         mapping_protocol(TypedDictProtocol, cache=cache)
         mapping_protocol(DataclassProtocol, cache=cache)

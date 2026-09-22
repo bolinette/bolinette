@@ -12,6 +12,7 @@ dependencies = [
     "hafersack>=0.1.0",
     "mirino>=0.1.0",
     "muotti[pydantic]>=0.1.0",
+    "saihai>=0.1.0",
     "soupape>=0.10.0",
     "peritype>=0.8.0",
     "pydantic>=2.12.5",

@@ -1,22 +1,20 @@
 """The `command` decorator, argument parsing and command execution through the application."""
 
 import inspect
-from argparse import ArgumentParser, Namespace
-from typing import Annotated, Any, Literal, override
+from typing import Annotated, Any, override
 
 import pytest
 from escondite import Cache
 from peritype import FWrap, TWrap, wrap_func, wrap_type
+from saihai import CommandMeta
+from saihai import meta as saihai_meta
+from saihai.errors import CommandDefinitionError, CommandHelpError, CommandUsageError
 from soupape import ServiceCollection
 from soupape.extension import InjectionScope, ResolutionContext, ResolutionFunction, ServiceResolver
 
-from bolinette.core import meta, startup
+from bolinette.core import startup
 from bolinette.core.commands import CommandArg, CommandOption, command
 from bolinette.core.commands._bundled._debug import build_type_tree, format_type_tree
-from bolinette.core.commands._meta import CommandMeta
-from bolinette.core.commands._parser import BytesArgparserAction
-from bolinette.core.commands.exceptions import CommandHelpError, CommandUsageError
-from bolinette.core.exceptions import InitError
 from tests.core.conftest import AppFactory
 
 
@@ -33,7 +31,7 @@ class TestCommandDecorator:
             pass
 
         assert [f.func for f in _commands(cache)] == [hello]
-        assert meta.get(hello, CommandMeta.KEY) == CommandMeta("hello", "Says hello", True)
+        assert saihai_meta.get(hello, CommandMeta.KEY) == CommandMeta("hello", "Says hello", {"run_startup": True})
 
     def test_direct_form(self, cache: Cache) -> None:
         """`command(func, name, summary)` registers an existing function and returns it."""
@@ -42,7 +40,7 @@ class TestCommandDecorator:
             pass
 
         assert command(hello, "hello", "Says hello", cache=cache, run_startup=False) is hello
-        assert meta.get(hello, CommandMeta.KEY) == CommandMeta("hello", "Says hello", False)
+        assert saihai_meta.get(hello, CommandMeta.KEY) == CommandMeta("hello", "Says hello", {"run_startup": False})
 
     def test_invalid_arguments_raise(self, cache: Cache) -> None:
         """Any other argument shape is a programming error."""
@@ -214,7 +212,7 @@ class TestRunCommand:
         async def second() -> None:
             pass
 
-        with pytest.raises(InitError, match="Conflict"):
+        with pytest.raises(CommandDefinitionError, match="Conflict"):
             await make_app()
 
     async def test_bundled_debug_command(self, make_app: AppFactory, capsys: pytest.CaptureFixture[str]) -> None:
@@ -241,54 +239,6 @@ class TestCommandArguments:
 
         assert received == ["Bob"]
 
-    async def test_bare_class_annotation_is_rejected(self, make_app: AppFactory, cache: Cache) -> None:
-        """Annotating with `CommandArg` or `CommandOption` itself instead of an instance fails at build."""
-
-        @command("greet", "Greets", cache=cache)
-        async def greet(name: Annotated[str, CommandArg], loud: Annotated[bool, CommandOption] = False) -> None:
-            pass
-
-        with pytest.raises(InitError, match="CommandArg\\(\\) instead of the bare class"):
-            await make_app()
-
-    async def test_int_and_float_are_converted(self, make_app: AppFactory, cache: Cache) -> None:
-        """Numeric arguments are converted from their string form."""
-        received: list[tuple[int, float]] = []
-
-        @command("calc", "Computes", cache=cache)
-        async def calc(count: Annotated[int, CommandArg()], ratio: Annotated[float, CommandArg()]) -> None:
-            received.append((count, ratio))
-
-        blnt = await make_app()
-        await blnt.run_command(["calc", "3", "0.5"])
-
-        assert received == [(3, 0.5)]
-
-    async def test_invalid_int_is_rejected(self, make_app: AppFactory, cache: Cache) -> None:
-        """A value that cannot be converted is a usage error."""
-
-        @command("calc", "Computes", cache=cache)
-        async def calc(count: Annotated[int, CommandArg()]) -> None:
-            pass
-
-        blnt = await make_app()
-
-        with pytest.raises(CommandUsageError, match="invalid int value"):
-            await blnt.run_command(["calc", "three"])
-
-    async def test_bytes_argument(self, make_app: AppFactory, cache: Cache) -> None:
-        """A `bytes` argument is encoded from the command line string."""
-        received: list[bytes] = []
-
-        @command("raw", "Raw", cache=cache)
-        async def raw(data: Annotated[bytes, CommandArg()]) -> None:
-            received.append(data)
-
-        blnt = await make_app()
-        await blnt.run_command(["raw", "abc"])
-
-        assert received == [b"abc"]
-
     async def test_option_with_long_and_short_flags(self, make_app: AppFactory, cache: Cache) -> None:
         """An option is accepted under its long name and its shorthand."""
         received: list[str] = []
@@ -303,241 +253,15 @@ class TestCommandArguments:
 
         assert received == ["Bob", "Ann"]
 
-    async def test_required_option_is_enforced(self, make_app: AppFactory, cache: Cache) -> None:
-        """A non-nullable option without default must be given."""
+    async def test_bare_class_annotation_is_rejected(self, make_app: AppFactory, cache: Cache) -> None:
+        """Annotating with `CommandArg` or `CommandOption` itself instead of an instance fails at build."""
 
         @command("greet", "Greets", cache=cache)
-        async def greet(name: Annotated[str, CommandOption()]) -> None:
+        async def greet(name: Annotated[str, CommandArg], loud: Annotated[bool, CommandOption] = False) -> None:
             pass
 
-        blnt = await make_app()
-
-        with pytest.raises(CommandUsageError, match="required: --name"):
-            await blnt.run_command(["greet"])
-
-    async def test_option_with_default(self, make_app: AppFactory, cache: Cache) -> None:
-        """The parameter default is used when the option is omitted."""
-        received: list[str] = []
-
-        @command("greet", "Greets", cache=cache)
-        async def greet(name: Annotated[str, CommandOption()] = "World") -> None:
-            received.append(name)
-
-        blnt = await make_app()
-        await blnt.run_command(["greet"])
-
-        assert received == ["World"]
-
-    async def test_nullable_option_is_optional(self, make_app: AppFactory, cache: Cache) -> None:
-        """A nullable option without default is `None` when omitted."""
-        received: list[str | None] = []
-
-        @command("greet", "Greets", cache=cache)
-        async def greet(name: Annotated[str | None, CommandOption()]) -> None:
-            received.append(name)
-
-        blnt = await make_app()
-        await blnt.run_command(["greet"])
-
-        assert received == [None]
-
-    async def test_nullable_positional_is_rejected(self, make_app: AppFactory, cache: Cache) -> None:
-        """A positional argument cannot be nullable."""
-
-        @command("greet", "Greets", cache=cache)
-        async def greet(name: Annotated[str | None, CommandArg()]) -> None:
-            pass
-
-        with pytest.raises(InitError, match="cannot be nullable"):
+        with pytest.raises(CommandDefinitionError, match="CommandArg\\(\\) instead of the bare class"):
             await make_app()
-
-    async def test_bool_flag_defaults_to_false(self, make_app: AppFactory, cache: Cache) -> None:
-        """A `bool` option defaulting to `False` is a flag that stores `True` when present."""
-        received: list[bool] = []
-
-        @command("run", "Runs", cache=cache)
-        async def run(verbose: Annotated[bool, CommandOption("v")] = False) -> None:
-            received.append(verbose)
-
-        blnt = await make_app()
-        await blnt.run_command(["run"])
-        await blnt.run_command(["run", "-v"])
-
-        assert received == [False, True]
-
-    async def test_bool_flag_defaults_to_true(self, make_app: AppFactory, cache: Cache) -> None:
-        """A `bool` option defaulting to `True` is a flag that stores `False` when present."""
-        received: list[bool] = []
-
-        @command("run", "Runs", cache=cache)
-        async def run(color: Annotated[bool, CommandOption()] = True) -> None:
-            received.append(color)
-
-        blnt = await make_app()
-        await blnt.run_command(["run"])
-        await blnt.run_command(["run", "--color"])
-
-        assert received == [True, False]
-
-    async def test_bool_flag_without_default(self, make_app: AppFactory, cache: Cache) -> None:
-        """A `bool` option without default is a plain flag."""
-        received: list[bool] = []
-
-        @command("run", "Runs", cache=cache)
-        async def run(verbose: Annotated[bool, CommandOption()]) -> None:
-            received.append(verbose)
-
-        blnt = await make_app()
-        await blnt.run_command(["run"])
-        await blnt.run_command(["run", "--verbose"])
-
-        assert received == [False, True]
-
-    async def test_literal_choices(self, make_app: AppFactory, cache: Cache) -> None:
-        """A `Literal` of strings restricts the accepted values."""
-        received: list[str] = []
-
-        @command("log", "Logs", cache=cache)
-        async def log(level: Annotated[Literal["info", "debug"], CommandArg()]) -> None:
-            received.append(level)
-
-        blnt = await make_app()
-        await blnt.run_command(["log", "debug"])
-
-        assert received == ["debug"]
-        with pytest.raises(CommandUsageError, match="invalid choice"):
-            await blnt.run_command(["log", "trace"])
-
-    async def test_literal_int_choices(self, make_app: AppFactory, cache: Cache) -> None:
-        """A `Literal` of integers converts and restricts the accepted values."""
-        received: list[int] = []
-
-        @command("log", "Logs", cache=cache)
-        async def log(level: Annotated[Literal[1, 2], CommandArg()]) -> None:
-            received.append(level)
-
-        blnt = await make_app()
-        await blnt.run_command(["log", "2"])
-
-        assert received == [2]
-
-    async def test_single_literal_is_a_constant_flag(self, make_app: AppFactory, cache: Cache) -> None:
-        """A single-value `Literal` option stores that value when present."""
-        received: list[str | None] = []
-
-        @command("run", "Runs", cache=cache)
-        async def run(mode: Annotated[Literal["fast"] | None, CommandOption()]) -> None:
-            received.append(mode)
-
-        blnt = await make_app()
-        await blnt.run_command(["run"])
-        await blnt.run_command(["run", "--mode"])
-
-        assert received == [None, "fast"]
-
-    async def test_mixed_literal_is_rejected(self, make_app: AppFactory, cache: Cache) -> None:
-        """A `Literal` mixing value types is not a valid argument type."""
-
-        @command("run", "Runs", cache=cache)
-        async def run(mode: Annotated[Literal["fast", 1], CommandArg()]) -> None:
-            pass
-
-        with pytest.raises(InitError, match="not a valid argument type"):
-            await make_app()
-
-    async def test_list_option_appends(self, make_app: AppFactory, cache: Cache) -> None:
-        """A `list` option collects every occurrence."""
-        received: list[list[str] | None] = []
-
-        @command("run", "Runs", cache=cache)
-        async def run(tags: Annotated[list[str] | None, CommandOption("t")]) -> None:
-            received.append(tags)
-
-        blnt = await make_app()
-        await blnt.run_command(["run", "-t", "a", "-t", "b"])
-        await blnt.run_command(["run"])
-
-        assert received == [["a", "b"], None]
-
-    async def test_list_of_ints(self, make_app: AppFactory, cache: Cache) -> None:
-        """Items of a `list[int]` option are converted."""
-        received: list[list[int]] = []
-
-        @command("run", "Runs", cache=cache)
-        async def run(ids: Annotated[list[int], CommandOption()]) -> None:
-            received.append(ids)
-
-        blnt = await make_app()
-        await blnt.run_command(["run", "--ids", "1", "--ids", "2"])
-
-        assert received == [[1, 2]]
-
-    async def test_unsupported_type_is_rejected(self, make_app: AppFactory, cache: Cache) -> None:
-        """A parameter type the parser cannot handle fails at application build."""
-
-        @command("run", "Runs", cache=cache)
-        async def run(data: Annotated[dict[str, str], CommandArg()]) -> None:
-            pass
-
-        with pytest.raises(InitError, match="not allowed as a command argument"):
-            await make_app()
-
-    async def test_summary_appears_in_help(
-        self, make_app: AppFactory, cache: Cache, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        """The argument summary is printed in the command help."""
-
-        @command("greet", "Greets someone", cache=cache)
-        async def greet(name: Annotated[str, CommandArg(summary="Who to greet")]) -> None:
-            pass
-
-        blnt = await make_app()
-
-        with pytest.raises(CommandHelpError) as info:
-            await blnt.run_command(["greet", "--help"])
-
-        assert info.value.code == 0
-        assert "Who to greet" in info.value.message
-        assert capsys.readouterr() == ("", "")
-
-
-class TestLiteralFlags:
-    async def test_literal_true_option(self, make_app: AppFactory, cache: Cache) -> None:
-        """A `Literal[True]` option is a flag that stores `True` when present and `False` otherwise."""
-        received: list[bool | None] = []
-
-        @command("run", "Runs", cache=cache)
-        async def run(force: Annotated[Literal[True] | None, CommandOption()]) -> None:
-            received.append(force)
-
-        blnt = await make_app()
-        await blnt.run_command(["run"])
-        await blnt.run_command(["run", "--force"])
-
-        assert received == [False, True]
-
-    async def test_literal_false_option(self, make_app: AppFactory, cache: Cache) -> None:
-        """A `Literal[False]` option is a flag that stores `False` when present."""
-        received: list[bool | None] = []
-
-        @command("run", "Runs", cache=cache)
-        async def run(color: Annotated[Literal[False] | None, CommandOption()]) -> None:
-            received.append(color)
-
-        blnt = await make_app()
-        await blnt.run_command(["run", "--color"])
-
-        assert received == [False]
-
-
-class TestBytesAction:
-    def test_rejects_non_string_values(self) -> None:
-        """The bytes action only knows how to encode a single string value."""
-        parser = ArgumentParser()
-        action: BytesArgparserAction[bytes] = BytesArgparserAction(["--data"], "data")
-
-        with pytest.raises(TypeError):
-            action(parser, Namespace(), ["a", "b"])
 
 
 class Base:
