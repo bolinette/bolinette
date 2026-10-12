@@ -15,7 +15,8 @@ from bolinette.api._autoroute import AutorouteKind, AutorouteMeta, build_autorou
 from bolinette.api.exceptions import ApiError
 from bolinette.core import meta
 from bolinette.web import PathParam, Payload
-from bolinette.web._routing import RouteBucket
+from bolinette.web._endpoints import EndpointBucket
+from bolinette.web._endpoints._routes._objects import RouteProperties
 
 
 class OpaqueType(sa.types.UserDefinedType[Any]):
@@ -70,8 +71,8 @@ def _bag(*entities: type[Any]) -> TypeBag[Any]:
     return bag
 
 
-def _bucket(func: Any) -> RouteBucket:
-    return meta.get(func, RouteBucket.KEY)
+def _bucket(func: Any) -> EndpointBucket[RouteProperties]:
+    return meta.get(func, EndpointBucket.KEY)
 
 
 def _route(ctrl_cls: type[Any], name: str) -> Any:
@@ -233,7 +234,7 @@ class TestGeneratedRoutes:
         ctrl_cls = _built_item_controller()
 
         assert _route(ctrl_cls, "get_all") is not ItemController.get_all
-        assert all(meta.has(getattr(ctrl_cls, name), RouteBucket.KEY) for name in iter_stubs(ItemController))
+        assert all(meta.has(getattr(ctrl_cls, name), EndpointBucket.KEY) for name in iter_stubs(ItemController))
 
     @pytest.mark.parametrize(
         ("name", "method", "path"),
@@ -345,7 +346,7 @@ class TestBuildFailures:
 
         build_autoroutes(Ctrl, _bag())
 
-        assert not meta.has(Ctrl.get_all, RouteBucket.KEY)
+        assert not meta.has(Ctrl.get_all, EndpointBucket.KEY)
 
     def test_a_stub_needs_a_return_type(self) -> None:
         class Ctrl(ApiController[Item]):

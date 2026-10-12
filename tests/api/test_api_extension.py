@@ -10,7 +10,7 @@ from bolinette.core import CoreExtension, meta
 from bolinette.data import DataExtension
 from bolinette.data.relational import declarative_base
 from bolinette.web import Controller, WebExtension, controller, get
-from bolinette.web._routing import RouteBucket
+from bolinette.web._endpoints import EndpointBucket
 from tests.api.conftest import AppFactory, ClientFactory
 
 
@@ -75,7 +75,7 @@ class TestAutorouteBuilding:
 
         await make_app()
 
-        assert meta.has(ItemController.get_all, RouteBucket.KEY)
+        assert meta.has(ItemController.get_all, EndpointBucket.KEY)
 
     async def test_a_controller_without_stubs_is_untouched(self, make_client: ClientFactory, cache: Cache) -> None:
         declarative_base("default", cache=cache)(Base)

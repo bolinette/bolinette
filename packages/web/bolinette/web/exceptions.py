@@ -187,20 +187,37 @@ class DispatchError(BolinetteError, ParameterError):
         self,
         message: str,
         *,
-        route: str | None = None,
+        path: str | None = None,
     ) -> None:
-        ParameterError.__init__(self, route="Route {}")
-        BolinetteError.__init__(self, self._format_params(message, route=route))
+        ParameterError.__init__(self, path="Path {}")
+        BolinetteError.__init__(
+            self,
+            self._format_params(message, path=path),
+        )
 
 
 class NotFoundDispatchError(DispatchError):
-    def __init__(self, route: str) -> None:
-        super().__init__("Route not found", route=route)
+    def __init__(self, path: str) -> None:
+        super().__init__("did not match any endpoint", path=path)
+        self.path = path
+
+
+class RouteNotFoundDispatchError(NotFoundDispatchError):
+    pass
+
+
+class ChannelNotFoundDispatchError(NotFoundDispatchError):
+    pass
 
 
 class MethodNotAllowedDispatchError(DispatchError):
-    def __init__(self, route: str) -> None:
-        super().__init__("Method not allowed", route=route)
+    def __init__(self, path: str, method: str) -> None:
+        super().__init__(
+            f"did not match any endpoint with method {method}",
+            path=path,
+        )
+        self.path = path
+        self.method = method
 
 
 class WebErrorHandler:

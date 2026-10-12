@@ -8,6 +8,7 @@ from peritype import FWrap, TWrap, wrap_func, wrap_type
 
 from bolinette.web.exceptions import (
     BadRequestError,
+    ChannelNotFoundDispatchError,
     DispatchError,
     ForbiddenError,
     GroupedWebError,
@@ -17,6 +18,7 @@ from bolinette.web.exceptions import (
     NotFoundDispatchError,
     NotFoundError,
     ParameterNotNullableError,
+    RouteNotFoundDispatchError,
     UnauthorizedError,
     WebError,
     WebErrorHandler,
@@ -125,10 +127,21 @@ class TestDispatchErrors:
         err = NotFoundDispatchError("/items")
 
         assert isinstance(err, DispatchError)
-        assert err.message == "Route /items, Route not found"
+        assert err.message == "Path /items, did not match any endpoint"
+
+    @pytest.mark.parametrize("error_cls", [RouteNotFoundDispatchError, ChannelNotFoundDispatchError])
+    def test_not_found_for_one_kind_of_endpoint(self, error_cls: type[NotFoundDispatchError]) -> None:
+        err = error_cls("/items")
+
+        assert isinstance(err, NotFoundDispatchError)
+        assert err.path == "/items"
+        assert err.message == "Path /items, did not match any endpoint"
 
     def test_method_not_allowed(self) -> None:
-        assert MethodNotAllowedDispatchError("/items").message == "Route /items, Method not allowed"
+        err = MethodNotAllowedDispatchError("/items", "POST")
+
+        assert isinstance(err, DispatchError)
+        assert err.message == "Path /items, did not match any endpoint with method POST"
 
 
 class TestWebErrorHandler:

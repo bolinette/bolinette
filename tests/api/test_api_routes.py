@@ -9,7 +9,7 @@ from bolinette.api import ApiController, autoroute
 from bolinette.core import meta
 from bolinette.data.relational import declarative_base
 from bolinette.web import controller, get, with_middleware
-from bolinette.web._middleware import MiddlewareBag
+from bolinette.web._endpoints._routes._middleware import MiddlewareBag
 from tests.api.conftest import AsgiClient, ClientFactory
 
 CALLS: list[str] = []

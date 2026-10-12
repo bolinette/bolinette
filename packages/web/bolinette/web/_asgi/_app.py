@@ -24,27 +24,27 @@ from bolinette.web._asgi._types import (
     WebSocketResult,
     WebSocketScope,
 )
+from bolinette.web._endpoints._channels import ChannelDispatcher
+from bolinette.web._endpoints._routes import RouteDispatcher
 from bolinette.web._events import (
     WEB_HTTP_INITIALIZED_EVENT,
     WEB_SERVER_STARTUP_COMPLETE_EVENT,
     WEB_SERVER_STARTUP_FAILED_EVENT,
     WEB_WS_INITIALIZED_EVENT,
 )
-from bolinette.web._resources import WebResources
-from bolinette.web.ws._handler import WebSocketHandler
 
 
 class AsgiApplication:
     def __init__(
         self,
         blnt: Bolinette,
-        resources: WebResources,
-        ws_handler: WebSocketHandler,
+        route_dispatcher: RouteDispatcher,
+        channel_dispatcher: ChannelDispatcher,
         logger: "Logger[AsgiApplication]",
     ) -> None:
         self._blnt = blnt
-        self._resources = resources
-        self._ws_handler = ws_handler
+        self._route_dispatcher = route_dispatcher
+        self._channel_dispatcher = channel_dispatcher
         self._logger = logger
         self._http_initialized = False
         self._ws_initialized = False
@@ -98,7 +98,7 @@ class AsgiApplication:
         query = parse_qs(scope["query_string"].decode(), keep_blank_values=True)
         request = AsgiRequest(scope["method"], scope["path"], headers, query, received, receive)
         response = AsgiResponse(send)
-        await self._resources.dispatch(request, response)
+        await self._route_dispatcher.dispatch(request, response)
 
     async def _handle_http(
         self,
@@ -138,9 +138,9 @@ class AsgiApplication:
                     await self._handle_ws_connect(send)
                 case "websocket.receive":
                     request = AsgiSocketRequest(received.get("bytes", None), received.get("text", None))
-                    await self._ws_handler.handle(request, response)
+                    await self._channel_dispatcher.dispatch(request, response)
                 case "websocket.disconnect":
-                    await self._ws_handler.remove_connection(response)
+                    await self._channel_dispatcher.remove_connection(response)
                     break
 
     def get_app(self) -> AsgiCallable:

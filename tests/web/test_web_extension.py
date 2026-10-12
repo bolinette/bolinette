@@ -20,11 +20,10 @@ from bolinette.web import (
     with_middleware,
 )
 from bolinette.web._config import BlntAuthOptions as ConfigOptions
-from bolinette.web._resources import WebResources
+from bolinette.web._endpoints._channels import ChannelDispatcher, WebSocketContext, channel, topic
+from bolinette.web._endpoints._routes import RouteDispatcher
 from bolinette.web._scaffold import create_controllers_package, create_server_file
 from bolinette.web.auth import Authenticated, AuthProviders, BolinetteAuthProvider, blnt_auth_user_transformer
-from bolinette.web.ws import WebSocketContext, WebSocketSubResult, WebSocketSubscription, topic
-from bolinette.web.ws._handler import WebSocketHandler
 from tests.web.conftest import AppFactory, blnt_auth_env
 
 
@@ -72,7 +71,7 @@ class TestServiceRegistration:
 
         await make_app(services=services)
 
-        for service in (WebResources, AsgiApplication, WebSocketHandler, WebSocketContext, AuthProviders):
+        for service in (RouteDispatcher, AsgiApplication, ChannelDispatcher, WebSocketContext, AuthProviders):
             assert services.is_registered(service)
 
     async def test_authenticated_is_scoped(self, make_app: AppFactory) -> None:
@@ -92,8 +91,9 @@ class TestServiceRegistration:
 
         @topic("rooms", cache=cache)
         class Rooms:
-            async def subscribe(self, sub: WebSocketSubscription) -> WebSocketSubResult:
-                return sub.accept()
+            @channel("{room}")
+            async def on_message(self) -> None:
+                pass
 
         services = ServiceCollection()
         await make_app(services=services)

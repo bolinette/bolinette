@@ -1,29 +1,24 @@
 from collections.abc import Callable
-from typing import ClassVar, Literal
+
+from escondite import Cache
 
 from bolinette.core import meta
-
-type HttpMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
-
-
-class RouteProps:
-    def __init__(self, method: HttpMethod, path: str) -> None:
-        self.method = method
-        self.path = path
+from bolinette.web._endpoints import EndpointBucket, HttpMethod
+from bolinette.web._endpoints._routes._objects import Controller, ControllerMeta, RouteProperties
 
 
-class RouteBucket:
-    KEY: ClassVar[str] = "__blnt_web_route_bucket__"
+def controller[CtrlT: Controller](
+    path: str,
+    /,
+    *,
+    cache: Cache | None = None,
+) -> Callable[[type[CtrlT]], type[CtrlT]]:
+    def decorator(cls: type[CtrlT]) -> type[CtrlT]:
+        meta.set(cls, ControllerMeta.KEY, ControllerMeta(path))
+        Cache.with_fallback(cache).add(ControllerMeta.KEY, cls)
+        return cls
 
-    def __init__(self, name: str) -> None:
-        self.name = name
-        self.routes: list[RouteProps] = []
-
-    def add(self, route: RouteProps) -> None:
-        self.routes.append(route)
-
-    def __getitem__(self, index: int) -> RouteProps:
-        return self.routes[index]
+    return decorator
 
 
 def route[**FuncP, FuncT](
@@ -32,12 +27,8 @@ def route[**FuncP, FuncT](
     /,
 ) -> Callable[[Callable[FuncP, FuncT]], Callable[FuncP, FuncT]]:
     def decorator(func: Callable[FuncP, FuncT]) -> Callable[FuncP, FuncT]:
-        if meta.has(func, RouteBucket.KEY):
-            bucket: RouteBucket = meta.get(func, RouteBucket.KEY)
-        else:
-            bucket = RouteBucket(func.__name__)
-            meta.set(func, RouteBucket.KEY, bucket)
-        bucket.add(RouteProps(method, path))
+        bucket = EndpointBucket.get_from_meta(func)
+        bucket.add(RouteProperties(path, method))
         return func
 
     return decorator

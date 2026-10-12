@@ -1,3 +1,6 @@
+import datetime
+import uuid
+from enum import Enum
 from typing import Annotated, Any
 
 import pytest
@@ -16,6 +19,14 @@ class ItemPayload(BolinetteModel):
 class NestedPayload(BolinetteModel):
     label: str
     item: ItemPayload
+
+
+class _Color(Enum):
+    RED = "red"
+
+
+class _Opaque:
+    pass
 
 
 async def _client(make_app: AppFactory) -> AsgiClient:
@@ -74,11 +85,66 @@ class TestPathParam:
         assert result.status == 400
         assert result.json()["errors"][0]["code"] == "web.route.param.wrong_type"
 
+    async def test_types_known_to_the_converter(self, make_app: AppFactory, cache: Cache) -> None:
+        @controller("p", cache=cache)
+        class Ctrl(Controller):
+            @get("uuid/{value}")
+            async def as_uuid(self, value: Annotated[uuid.UUID, PathParam()]) -> str:
+                return type(value).__name__
+
+            @get("date/{value}")
+            async def as_date(self, value: Annotated[datetime.date, PathParam()]) -> str:
+                return str(value.year)
+
+            @get("enum/{value}")
+            async def as_enum(self, value: Annotated[_Color, PathParam()]) -> str:
+                return value.name
+
+            @get("union/{value}")
+            async def as_union(self, value: Annotated[int | str, PathParam()]) -> str:
+                return str(value)
+
+        client = await _client(make_app)
+
+        assert (await client.request("GET", "/p/uuid/12345678-1234-5678-1234-567812345678")).text == "UUID"
+        assert (await client.request("GET", "/p/date/2026-01-02")).text == "2026"
+        assert (await client.request("GET", "/p/enum/red")).text == "RED"
+        assert (await client.request("GET", "/p/enum/blue")).status == 400
+        assert (await client.request("GET", "/p/union/abc")).text == "abc"
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [("true", "True"), ("yes", "True"), ("1", "True"), ("false", "False"), ("no", "False"), ("0", "False")],
+    )
+    async def test_bool_conversion(self, make_app: AppFactory, cache: Cache, raw: str, expected: str) -> None:
+        @controller("p", cache=cache)
+        class Ctrl(Controller):
+            @get("bool/{value}")
+            async def as_bool(self, value: Annotated[bool, PathParam()]) -> str:
+                return str(value)
+
+        client = await _client(make_app)
+
+        assert (await client.request("GET", f"/p/bool/{raw}")).text == expected
+
+    async def test_a_value_that_is_not_a_boolean_is_a_bad_request(self, make_app: AppFactory, cache: Cache) -> None:
+        @controller("p", cache=cache)
+        class Ctrl(Controller):
+            @get("bool/{value}")
+            async def as_bool(self, value: Annotated[bool, PathParam()]) -> str:
+                return str(value)
+
+        client = await _client(make_app)
+        result = await client.request("GET", "/p/bool/maybe")
+
+        assert result.status == 400
+        assert result.json()["errors"][0]["code"] == "web.route.param.wrong_type"
+
     async def test_unsupported_type_is_an_internal_error(self, make_app: AppFactory, cache: Cache) -> None:
         @controller("p", cache=cache)
         class Ctrl(Controller):
             @get("obj/{value}")
-            async def as_obj(self, value: Annotated[complex, PathParam()]) -> str:
+            async def as_obj(self, value: Annotated[_Opaque, PathParam()]) -> str:
                 return str(value)
 
         client = await _client(make_app)
@@ -158,6 +224,30 @@ class TestQueryParam:
         client = await _client(make_app)
 
         assert (await client.request("GET", "/q", query="ids=1&ids=2")).text == "1,2"
+
+    async def test_list_with_an_unconvertible_value_is_a_bad_request(self, make_app: AppFactory, cache: Cache) -> None:
+        @controller("q", cache=cache)
+        class Ctrl(Controller):
+            @get("")
+            async def index(self, ids: Annotated[list[int], QueryParam()]) -> str:
+                return ",".join(str(i) for i in ids)
+
+        client = await _client(make_app)
+        result = await client.request("GET", "/q", query="ids=1&ids=x")
+
+        assert result.status == 400
+        assert result.json()["errors"][0]["code"] == "web.route.param.wrong_type"
+
+    async def test_union_type(self, make_app: AppFactory, cache: Cache) -> None:
+        @controller("q", cache=cache)
+        class Ctrl(Controller):
+            @get("")
+            async def index(self, value: Annotated[int | str, QueryParam()]) -> str:
+                return f"{type(value).__name__}:{value}"
+
+        client = await _client(make_app)
+
+        assert (await client.request("GET", "/q", query="value=abc")).text == "str:abc"
 
     async def test_default_when_absent(self, make_app: AppFactory, cache: Cache) -> None:
         @controller("q", cache=cache)
@@ -250,6 +340,44 @@ class TestPayload:
 
         client = await _client(make_app)
         result = await client.json_request("POST", "/b", 3)
+
+        assert result.status == 400
+        assert result.json()["errors"][0]["code"] == "payload.invalid"
+
+    async def test_scalar_body_is_converted_to_a_scalar_annotation(self, make_app: AppFactory, cache: Cache) -> None:
+        @controller("b", cache=cache)
+        class Ctrl(Controller):
+            @post("")
+            async def create(self, payload: Annotated[int, Payload()]) -> str:
+                return str(payload + 1)
+
+        client = await _client(make_app)
+
+        assert (await client.json_request("POST", "/b", 42)).text == "43"
+        assert (await client.json_request("POST", "/b", "42")).text == "43"
+
+    async def test_scalar_body_of_the_wrong_type_is_invalid(self, make_app: AppFactory, cache: Cache) -> None:
+        @controller("b", cache=cache)
+        class Ctrl(Controller):
+            @post("")
+            async def create(self, payload: Annotated[int, Payload()]) -> str:
+                return str(payload)
+
+        client = await _client(make_app)
+        result = await client.json_request("POST", "/b", "abc")
+
+        assert result.status == 400
+        assert result.json()["errors"][0]["code"] == "payload.invalid"
+
+    async def test_dict_body_for_a_scalar_annotation_is_invalid(self, make_app: AppFactory, cache: Cache) -> None:
+        @controller("b", cache=cache)
+        class Ctrl(Controller):
+            @post("")
+            async def create(self, payload: Annotated[str, Payload()]) -> str:
+                return payload
+
+        client = await _client(make_app)
+        result = await client.json_request("POST", "/b", {"name": "a"})
 
         assert result.status == 400
         assert result.json()["errors"][0]["code"] == "payload.invalid"
@@ -425,21 +553,21 @@ class TestPayloadErrorTranslation:
     def _route(self) -> Any:
         from peritype import wrap_func, wrap_type
 
-        from bolinette.web._routing import Route
+        from bolinette.web._endpoints import Route
 
         class Ctrl:
             def handler(self) -> None:
                 pass
 
-        return Route("POST", "/x", wrap_type(Ctrl), wrap_func(Ctrl.handler))
+        return Route("/x", "POST", wrap_type(Ctrl), wrap_func(Ctrl.handler))
 
     def test_an_error_without_a_destination_is_an_invalid_payload(self) -> None:
         from muotti.errors import NoProtocolError
         from peritype import wrap_type
 
-        from bolinette.web._resources._resolvers import _transform_error  # pyright: ignore[reportPrivateUsage]
+        from bolinette.web._endpoints._resolution import transform_error
 
-        error = _transform_error(NoProtocolError("nope"), wrap_type(ItemPayload), self._route())
+        error = transform_error(NoProtocolError("nope"), wrap_type(ItemPayload), self._route())
 
         assert error.error_code == "payload.invalid"
         assert error.error_args == {"type": str(wrap_type(ItemPayload))}
@@ -449,10 +577,10 @@ class TestPayloadErrorTranslation:
         from muotti.errors import ImmutableFieldError
         from peritype import wrap_type
 
-        from bolinette.web._resources._resolvers import _transform_error  # pyright: ignore[reportPrivateUsage]
+        from bolinette.web._endpoints._resolution import transform_error
 
         expr = ExpressionTree.new(ItemPayload).name
-        error = _transform_error(ImmutableFieldError("nope", dest=expr), wrap_type(ItemPayload), self._route())
+        error = transform_error(ImmutableFieldError("nope", dest=expr), wrap_type(ItemPayload), self._route())
 
         assert error.error_code == "payload.invalid"
 
@@ -461,9 +589,9 @@ class TestPayloadErrorTranslation:
         from muotti.errors import ConversionError
         from peritype import wrap_type
 
-        from bolinette.web._resources._resolvers import _transform_error  # pyright: ignore[reportPrivateUsage]
+        from bolinette.web._endpoints._resolution import transform_error
 
         expr = ExpressionTree.new(ItemPayload).name
-        error = _transform_error(ConversionError("nope", dest=expr), wrap_type(ItemPayload), self._route())
+        error = transform_error(ConversionError("nope", dest=expr), wrap_type(ItemPayload), self._route())
 
         assert error.error_code == "payload.invalid"

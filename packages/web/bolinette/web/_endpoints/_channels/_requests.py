@@ -5,20 +5,17 @@ type SocketContent = int | float | bool | str | list[SocketContent] | dict[str, 
 
 class ChannelSubscribeRequest(TypedDict):
     action: Literal["sub"]
-    topic: str
-    channel: str
+    path: str
 
 
 class ChannelUnsubscribeRequest(TypedDict):
     action: Literal["unsub"]
-    topic: str
-    channel: str
+    path: str
 
 
 class ChannelSendRequest[D: SocketContent](TypedDict):
     action: Literal["send"]
-    topic: str
-    channel: str
+    path: str
     data: D
 
 

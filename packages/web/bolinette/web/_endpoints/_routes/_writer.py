@@ -8,9 +8,9 @@ from muotti import Mapper
 from soupape import AsyncInjector
 
 from bolinette.web._abstract import Response
+from bolinette.web._endpoints._routes._data import ResponseData
 from bolinette.web._headers import HttpHeaders
 from bolinette.web._json import to_json_value
-from bolinette.web._resources._data import ResponseData
 
 
 class ResponseWriter:

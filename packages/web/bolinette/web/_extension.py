@@ -11,9 +11,9 @@ from bolinette.core.extensions import Extension, NewProjectHook
 from bolinette.web._asgi import AsgiApplication
 from bolinette.web._commands import new_encryption_key, new_rsa_key
 from bolinette.web._config import BlntAuthOptions
-from bolinette.web._controller import ControllerMeta
-from bolinette.web._middleware import MiddlewareBag
-from bolinette.web._resources import WebResources
+from bolinette.web._endpoints._channels import ChannelDispatcher, WebSocketContext, WebSocketTopicMeta
+from bolinette.web._endpoints._routes import ControllerMeta, RouteDispatcher
+from bolinette.web._endpoints._routes._middleware import MiddlewareBag
 from bolinette.web._scaffold import create_controllers_package, create_server_file
 from bolinette.web._utils import get_cls_attrs
 from bolinette.web.auth._blntauth import (
@@ -24,8 +24,6 @@ from bolinette.web.auth._blntauth import (
 )
 from bolinette.web.auth._middleware import Authenticated
 from bolinette.web.auth._provider import AuthProviderMeta, AuthProviders, auth_provider
-from bolinette.web.ws._handler import WebSocketContext, WebSocketHandler
-from bolinette.web.ws._topic import WebSocketTopic, WebSocketTopicMeta
 
 
 def _options_resolver(options: BlntAuthOptions) -> Callable[[], BlntAuthOptions]:
@@ -62,9 +60,9 @@ class WebExtension(Extension):
 
     @override
     def register_services(self, services: ServiceCollection, cache: Cache) -> None:
-        services.add_singleton(WebResources)
+        services.add_singleton(RouteDispatcher)
         services.add_singleton(AsgiApplication)
-        services.add_singleton(WebSocketHandler)
+        services.add_singleton(ChannelDispatcher)
         services.add_singleton(WebSocketContext)
         services.add_singleton(AuthProviders)
 
@@ -104,7 +102,7 @@ class WebExtension(Extension):
                     registered.add(mdlw_cls)
                     services.add_scoped(mdlw_cls)
 
-        for topic_cls in cache.get(WebSocketTopicMeta.KEY, hint=type[WebSocketTopic[...]], raises=False):
+        for topic_cls in cache.get(WebSocketTopicMeta.KEY, hint=type[Any], raises=False):
             if topic_cls not in registered:
                 registered.add(topic_cls)
                 services.add_scoped(topic_cls)

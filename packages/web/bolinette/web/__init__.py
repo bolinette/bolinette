@@ -1,7 +1,6 @@
 from bolinette.web._abstract import Request as Request, Response as Response, ResponseState as ResponseState
 from bolinette.web._asgi import AsgiApplication as AsgiApplication, create_asgi_app as create_asgi_app
 from bolinette.web._config import BlntAuthOptions as BlntAuthOptions
-from bolinette.web._controller import Controller as Controller, controller as controller
 from bolinette.web._events import (
     WEB_HTTP_INITIALIZED_EVENT as WEB_HTTP_INITIALIZED_EVENT,
     WEB_SERVER_STARTUP_COMPLETE_EVENT as WEB_SERVER_STARTUP_COMPLETE_EVENT,
@@ -10,19 +9,29 @@ from bolinette.web._events import (
 )
 from bolinette.web._extension import WebExtension as WebExtension
 from bolinette.web._headers import HttpHeaders as HttpHeaders
-from bolinette.web._middleware import (
-    Middleware as Middleware,
-    with_middleware as with_middleware,
-    without_middleware as without_middleware,
-)
-from bolinette.web._resources import (
+from bolinette.web._endpoints._routes import (
     PathParam as PathParam,
     Payload as Payload,
     QueryParam as QueryParam,
     ResponseData as ResponseData,
+    Controller as Controller,
+    controller as controller,
+    Middleware as Middleware,
+    with_middleware as with_middleware,
+    without_middleware as without_middleware,
 )
-from bolinette.web._routing import (
-    HttpMethod as HttpMethod,
+from bolinette.web._endpoints import HttpMethod as HttpMethod, dispatch_error_handler as dispatch_error_handler
+from bolinette.web._endpoints._channels import (
+    Message as Message,
+    SocketContent as SocketContent,
+    WebSocketContext as WebSocketContext,
+    WebSocketRequest as WebSocketRequest,
+    WebSocketResponse as WebSocketResponse,
+    WebSocketTopic as WebSocketTopic,
+    channel as channel,
+    topic as topic,
+)
+from bolinette.web._endpoints._routes import (
     delete as delete,
     get as get,
     patch as patch,

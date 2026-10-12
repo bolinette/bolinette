@@ -11,7 +11,7 @@ from bolinette.core.extensions import Extension, NewProjectHook
 from bolinette.data import DataExtension
 from bolinette.data.relational import discover_entities
 from bolinette.web import WebExtension
-from bolinette.web._controller import ControllerMeta
+from bolinette.web._endpoints._routes._objects import ControllerMeta
 
 
 class ApiExtension(Extension):

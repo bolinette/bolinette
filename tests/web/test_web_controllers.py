@@ -6,8 +6,7 @@ from peritype import wrap_func, wrap_type
 
 from bolinette.core import meta
 from bolinette.web import AsgiApplication, Controller, controller, get
-from bolinette.web._controller import ControllerMeta
-from bolinette.web._resources import WebResources
+from bolinette.web._endpoints._routes import ControllerMeta, RouteDispatcher
 from tests.web.conftest import AppFactory, AsgiClient
 
 
@@ -55,11 +54,11 @@ class TestRoutePaths:
                 pass
 
         blnt = await make_app()
-        resources = await blnt.injector.require(WebResources)
+        resources = await blnt.injector.require(RouteDispatcher)
 
         resources.add_route(wrap_type(Ctrl), ctrl_path, wrap_func(Ctrl.handler), "GET", route_path)
 
-        node = resources.router.root_node
+        node = resources.tree.root_node
         assert node is not None
         assert getattr(node, "path", None) == expected
 

@@ -332,8 +332,8 @@ class TestHttpScope:
         not_found = await client.request("GET", "/nope")
         not_allowed = await client.request("POST", "/i")
 
-        assert (not_found.status, not_found.text) == (404, "404 Not Found")
-        assert (not_allowed.status, not_allowed.text) == (405, "405 Method Not Allowed")
+        assert (not_found.status, not_found.text) == (404, "Not Found")
+        assert (not_allowed.status, not_allowed.text) == (405, "Method Not Allowed")
 
 
 class TestWebSocketScope:

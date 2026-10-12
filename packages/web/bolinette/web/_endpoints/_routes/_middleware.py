@@ -1,10 +1,12 @@
 from collections.abc import Awaitable, Callable
-from typing import Any, ClassVar, Protocol
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 
 from peritype import TWrap, wrap_type
 
 from bolinette.core import meta
-from bolinette.web._controller import Controller
+
+if TYPE_CHECKING:
+    from bolinette.web._endpoints._routes import Controller
 
 
 class Middleware[**MdlwInitP](Protocol):

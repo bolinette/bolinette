@@ -18,9 +18,9 @@ from bolinette.core.configuration import ConfigSection, Configuration, resolve_c
 from bolinette.core.exceptions import InitError
 from bolinette.core.mapping import BolinetteModel
 from bolinette.web._config import BlntAuthOptions
-from bolinette.web._resources import Payload, WebResources
-from bolinette.web._resources._resolvers import build_payload_error
-from bolinette.web._routing import Route
+from bolinette.web._endpoints import Route
+from bolinette.web._endpoints._resolution import build_payload_error
+from bolinette.web._endpoints._routes import Payload, RouteDispatcher
 from bolinette.web.auth._jwt import JwtClaims
 from bolinette.web.auth._provider import NotSupportedTokenError
 from bolinette.web.exceptions import ForbiddenError
@@ -349,8 +349,8 @@ async def _check_blnt_auth_provider(provider: BolinetteAuthProvider) -> None:
     del provider
 
 
-async def _register_login_route(resources: WebResources, options: BlntAuthOptions) -> None:
-    resources.add_route(
+async def _register_login_route(dispatcher: RouteDispatcher, options: BlntAuthOptions) -> None:
+    dispatcher.add_route(
         wrap_type(_BlntAuthLoginController),
         options.controller_path,
         wrap_func(_BlntAuthLoginController.login_route),

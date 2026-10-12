@@ -6,7 +6,7 @@ from peritype import wrap_type
 
 from bolinette.core import meta
 from bolinette.web import AsgiApplication, Controller, Middleware, controller, get, with_middleware, without_middleware
-from bolinette.web._middleware import MiddlewareBag
+from bolinette.web._endpoints._routes._middleware import MiddlewareBag
 from bolinette.web.exceptions import ForbiddenError
 from tests.web.conftest import AppFactory, AsgiClient
 

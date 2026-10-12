@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -5,46 +6,55 @@ from peritype import wrap_func, wrap_type
 
 from bolinette.core import meta
 from bolinette.web import delete, get, patch, post, put, route
-from bolinette.web._routing import Resource, ResourceNode, Route, RouteBucket, RouteProps, Router
-from bolinette.web._routing._resource import PatternResourceNode, StaticResourceNode
-from bolinette.web.exceptions import MethodNotAllowedDispatchError, NotFoundDispatchError
+from bolinette.web._endpoints import Endpoint, EndpointBucket, EndpointNode, EndpointTree, Route
+from bolinette.web._endpoints._nodes import PatternEndpointNode, StaticEndpointNode
+from bolinette.web._endpoints._routes import RouteProperties
 
 
 class Ctrl:
-    def handler(self) -> None:
-        pass
+    def handler(self) -> str:
+        return "handled"
 
 
 def _route(method: str, path: str) -> Route:
-    return Route(method, path, wrap_type(Ctrl), wrap_func(Ctrl.handler))
+    return Route(path, method, wrap_type(Ctrl), wrap_func(Ctrl.handler))
 
 
-class _Request:
-    def __init__(self, method: str, path: str) -> None:
-        self.method = method
-        self.path = path
-        self.headers: dict[str, str] = {}
-        self.query_params: dict[str, list[str]] = {}
-        self.path_params: dict[str, str] = {}
-
-    async def raw(self) -> bytes:
-        return b""
-
-    async def text(self, *, encoding: str = "utf-8") -> str:
-        return ""
-
-    async def json(self, *, cls: Any = None) -> Any:
-        return None
-
-    def has_header(self, key: str, /) -> bool:
-        return key in self.headers
-
-    def get_header(self, key: str, /) -> str:
-        return self.headers[key]
+def _bucket(func: Any) -> EndpointBucket[RouteProperties]:
+    return meta.get(func, EndpointBucket.KEY)
 
 
-def _bucket(func: Any) -> RouteBucket:
-    return meta.get(func, RouteBucket.KEY)
+def _static(
+    path: str,
+    endpoints: list[Route] | None = None,
+    subnodes: list[EndpointNode[Route]] | None = None,
+) -> StaticEndpointNode[Route]:
+    return StaticEndpointNode(path, endpoints or [], subnodes or [])
+
+
+def _pattern(
+    name: str,
+    pattern: str | None = None,
+    endpoints: list[Route] | None = None,
+    subnodes: list[EndpointNode[Route]] | None = None,
+) -> PatternEndpointNode[Route]:
+    return PatternEndpointNode(name, pattern, None, endpoints or [], subnodes or [])
+
+
+def _tree(*routes: Route) -> EndpointTree[Route]:
+    tree = EndpointTree[Route]()
+    for item in routes:
+        tree.add(item)
+    return tree
+
+
+def _methods(node: EndpointNode[Route] | None) -> list[str]:
+    assert node is not None
+    return [endpoint.method for endpoint in node.endpoints]
+
+
+def _static_paths(nodes: list[EndpointNode[Route]]) -> list[str]:
+    return sorted(node.path for node in nodes if isinstance(node, StaticEndpointNode))
 
 
 class TestRouteDecorators:
@@ -55,9 +65,25 @@ class TestRouteDecorators:
 
         bucket = _bucket(handler)
 
-        assert bucket.name == "handler"
-        assert [(p.method, p.path) for p in bucket.routes] == [("GET", "items")]
-        assert bucket[0].method == "GET"
+        assert [(p.method, p.path) for p in bucket] == [("GET", "items")]
+
+    def test_the_decorated_function_is_returned_unchanged(self) -> None:
+        def handler() -> None:
+            pass
+
+        assert route("GET", "items")(handler) is handler
+
+    @pytest.mark.parametrize(
+        ("decorator", "method"),
+        [(get, "GET"), (post, "POST"), (put, "PUT"), (patch, "PATCH"), (delete, "DELETE")],
+    )
+    def test_shorthands_set_the_method(self, decorator: Callable[[str], Callable[[Any], Any]], method: str) -> None:
+        def handler() -> None:
+            pass
+
+        decorator("items")(handler)
+
+        assert [(p.method, p.path) for p in _bucket(handler)] == [(method, "items")]
 
     def test_stacked_decorators_share_one_bucket(self) -> None:
         @get("a")
@@ -68,7 +94,7 @@ class TestRouteDecorators:
         def handler() -> None:
             pass
 
-        assert [(p.method, p.path) for p in _bucket(handler).routes] == [
+        assert [(p.method, p.path) for p in _bucket(handler)] == [
             ("DELETE", "e"),
             ("PATCH", "d"),
             ("PUT", "c"),
@@ -76,313 +102,404 @@ class TestRouteDecorators:
             ("GET", "a"),
         ]
 
-    def test_bucket_add(self) -> None:
-        bucket = RouteBucket("handler")
-        props = RouteProps("GET", "a")
+
+class TestEndpointBucket:
+    def test_add_and_index(self) -> None:
+        bucket = EndpointBucket[RouteProperties]()
+        props = RouteProperties("a", "GET")
 
         bucket.add(props)
 
         assert bucket[0] is props
 
+    def test_iteration_follows_insertion_order(self) -> None:
+        bucket = EndpointBucket[RouteProperties]()
+        bucket.add(RouteProperties("a", "GET"))
+        bucket.add(RouteProperties("b", "POST"))
 
-class TestResource:
-    def test_add_and_lookup(self) -> None:
-        resource = Resource("/items")
-        route = _route("GET", "/items")
+        assert [p.path for p in bucket] == ["a", "b"]
 
-        resource.add(route)
+    def test_buckets_do_not_share_their_endpoints(self) -> None:
+        first = EndpointBucket[RouteProperties]()
+        second = EndpointBucket[RouteProperties]()
 
-        assert "GET" in resource
-        assert resource["GET"] is route
-        assert "POST" not in resource
+        first.add(RouteProperties("a", "GET"))
 
-    def test_add_rejects_another_path(self) -> None:
-        with pytest.raises(ValueError, match="does not match resource path"):
-            Resource("/items").add(_route("GET", "/other"))
+        assert [p.path for p in first] == ["a"]
+        assert [p.path for p in second] == []
 
-    def test_merge_keeps_both_methods(self) -> None:
-        merged = Resource("/items", [_route("GET", "/items")]) | Resource("/items", [_route("POST", "/items")])
+    def test_get_from_meta_creates_and_stores_a_bucket(self) -> None:
+        def handler() -> None:
+            pass
 
-        assert sorted(merged.routes) == ["GET", "POST"]
+        bucket = EndpointBucket.get_from_meta(handler)
 
-    def test_merge_rejects_different_paths(self) -> None:
-        with pytest.raises(ValueError, match="same path"):
-            _ = Resource("/items") | Resource("/other")
+        assert meta.get(handler, EndpointBucket.KEY) is bucket
 
-    def test_repr(self) -> None:
-        assert repr(Resource("/items", [_route("GET", "/items")])) == "<Resource /items: 1 routes>"
+    def test_get_from_meta_returns_the_existing_bucket(self) -> None:
+        def handler() -> None:
+            pass
 
-    def test_route_repr_and_call(self) -> None:
-        route = _route("GET", "/items")
+        bucket = EndpointBucket.get_from_meta(handler)
 
-        assert repr(route) == f"<Route GET /items -> {route.func}>"
-        assert route(Ctrl()) is None
+        assert EndpointBucket.get_from_meta(handler) is bucket
 
 
-class TestResourceNodeConstruction:
+class TestEndpoints:
+    def test_endpoint_repr(self) -> None:
+        assert repr(Endpoint("/items")) == "<Endpoint /items>"
+
+    def test_route_keeps_its_fields(self) -> None:
+        item = _route("GET", "/items")
+
+        assert (item.path, item.method) == ("/items", "GET")
+        assert item.controller == wrap_type(Ctrl)
+
+    def test_route_calls_its_function(self) -> None:
+        assert _route("GET", "/items")(Ctrl()) == "handled"
+
+    def test_route_repr(self) -> None:
+        item = _route("GET", "/items")
+
+        assert repr(item) == f"<Route GET /items -> {item.func}>"
+
+
+class TestNodeConstruction:
     def test_static_only_path(self) -> None:
-        node = ResourceNode.from_resource(Resource("/items"))
+        item = _route("GET", "/items")
 
-        assert isinstance(node, StaticResourceNode)
+        node = EndpointNode.from_path("/items", [item])
+
+        assert isinstance(node, StaticEndpointNode)
         assert node.path == "/items"
+        assert node.endpoints == [item]
         assert node.subnodes == []
 
     def test_path_with_a_parameter(self) -> None:
-        node = ResourceNode.from_resource(Resource("/items/{id}/tags"))
+        item = _route("GET", "/items/{id}/tags")
 
-        assert isinstance(node, StaticResourceNode)
-        assert node.path == "/items/"
+        node = EndpointNode.from_path("/items/{id}/tags", [item])
+
+        assert isinstance(node, StaticEndpointNode)
+        assert (node.path, node.endpoints) == ("/items/", [])
         pattern = node.subnodes[0]
-        assert isinstance(pattern, PatternResourceNode)
-        assert pattern.param_name == "id"
-        assert pattern.norm_pattern == "[^/]+"
-        assert isinstance(pattern.subnodes[0], StaticResourceNode)
+        assert isinstance(pattern, PatternEndpointNode)
+        assert (pattern.param_name, pattern.norm_pattern, pattern.endpoints) == ("id", "[^/]+", [])
+        last = pattern.subnodes[0]
+        assert isinstance(last, StaticEndpointNode)
+        assert (last.path, last.endpoints) == ("/tags", [item])
 
     def test_path_ending_on_a_parameter(self) -> None:
-        node = ResourceNode.from_resource(Resource(r"/items/{id:\d+}"))
+        item = _route("GET", r"/items/{id:\d+}")
+
+        node = EndpointNode.from_path(r"/items/{id:\d+}", [item])
 
         pattern = node.subnodes[0]
-        assert isinstance(pattern, PatternResourceNode)
-        assert pattern.norm_pattern == r"\d+"
-        assert pattern.resource is not None
+        assert isinstance(pattern, PatternEndpointNode)
+        assert (pattern.pattern, pattern.norm_pattern) == (r"\d+", r"\d+")
+        assert pattern.endpoints == [item]
+        assert pattern.subnodes == []
 
     def test_path_starting_on_a_parameter_keeps_an_empty_static_root(self) -> None:
-        node = ResourceNode.from_resource(Resource("{id}/tags"))
+        node = EndpointNode.from_path("{id}/tags", list[Route]())
 
-        assert isinstance(node, StaticResourceNode)
+        assert isinstance(node, StaticEndpointNode)
         assert node.path == ""
-        assert isinstance(node.subnodes[0], PatternResourceNode)
+        assert isinstance(node.subnodes[0], PatternEndpointNode)
+
+    def test_two_parameters_chain_static_nodes(self) -> None:
+        node = EndpointNode.from_path("/a/{x}/b/{y}/c", list[Route]())
+
+        first = node.subnodes[0]
+        assert isinstance(first, PatternEndpointNode)
+        middle = first.subnodes[0]
+        assert isinstance(middle, StaticEndpointNode)
+        assert middle.path == "/b/"
+        second = middle.subnodes[0]
+        assert isinstance(second, PatternEndpointNode)
+        assert second.param_name == "y"
+        assert _static_paths(second.subnodes) == ["/c"]
 
     def test_empty_path_is_rejected(self) -> None:
         with pytest.raises(ValueError, match="Empty path"):
-            ResourceNode.from_resource(Resource(""))
+            EndpointNode.from_path("", list[Route]())
 
-    def test_set_resource(self) -> None:
-        node = StaticResourceNode("/a", None, [])
-        resource = Resource("/a")
+    def test_the_base_node_is_abstract(self) -> None:
+        with pytest.raises(TypeError, match="abstract"):
+            EndpointNode[Route]([], [])  # pyright: ignore[reportAbstractUsage]
 
-        node.set_resource(resource)
+    def test_set_endpoints(self) -> None:
+        node = _static("/a")
+        endpoints = [_route("GET", "/a")]
 
-        assert node.resource is resource
+        node.set_endpoints(endpoints)
+
+        assert node.endpoints is endpoints
+
+    def test_add_subnode(self) -> None:
+        node = _static("/a")
+        subnode = _static("b")
+
+        node.add_subnode(subnode)
+
+        assert node.subnodes == [subnode]
 
     def test_reprs(self) -> None:
-        static = StaticResourceNode("/a", None, [])
-        pattern = PatternResourceNode("id", None, None, None, [])
+        static = _static("/a", [_route("GET", "/a")], [_static("b")])
+        pattern = _pattern("id")
 
-        assert repr(static) == "<ResourceNode /a 0 routes, 0 subnodes>"
-        assert repr(pattern) == "<ResourceNode id:[^/]+ 0 routes, 0 subnodes>"
+        assert repr(static) == "<EndpointNode /a 1 routes, 1 subnodes>"
+        assert repr(pattern) == "<EndpointNode id:[^/]+ 0 routes, 0 subnodes>"
 
 
-class TestResourceNodeMerge:
-    def test_same_static_path(self) -> None:
-        merged = ResourceNode.merge(
-            StaticResourceNode("/a", Resource("/a", [_route("GET", "/a")]), []),
-            StaticResourceNode("/a", Resource("/a", [_route("POST", "/a")]), []),
+class TestNodeMatch:
+    def test_a_static_node_returns_the_length_of_its_prefix(self) -> None:
+        assert _static("/items").match("/items/42", {}) == len("/items")
+
+    def test_a_static_node_that_does_not_match_returns_zero(self) -> None:
+        assert _static("/items").match("/other", {}) == 0
+
+    def test_a_pattern_node_captures_its_parameter(self) -> None:
+        params: dict[str, str] = {}
+
+        length = _pattern("id").match("42/tags", params)
+
+        assert length == len("42")
+        assert params == {"id": "42"}
+
+    def test_a_pattern_that_does_not_match_returns_zero(self) -> None:
+        params: dict[str, str] = {}
+
+        assert _pattern("id", r"\d+").match("abc", params) == 0
+        assert params == {}
+
+    def test_an_explicit_normalised_pattern_wins(self) -> None:
+        node = PatternEndpointNode[Route]("id", r"\d+", r"\w+", [], [])
+
+        assert (node.pattern, node.norm_pattern) == (r"\d+", r"\w+")
+        assert node.match("abc", {}) == len("abc")
+
+
+class TestNodeMerge:
+    def test_same_static_path_concatenates_endpoints(self) -> None:
+        merged = EndpointNode.merge(
+            _static("/a", [_route("GET", "/a")]),
+            _static("/a", [_route("POST", "/a")]),
         )
 
-        assert isinstance(merged, StaticResourceNode)
-        assert merged.resource is not None
-        assert sorted(merged.resource.routes) == ["GET", "POST"]
+        assert isinstance(merged, StaticEndpointNode)
+        assert merged.path == "/a"
+        assert _methods(merged) == ["GET", "POST"]
+
+    def test_same_static_path_merges_subnodes(self) -> None:
+        merged = EndpointNode.merge(
+            _static("/a", subnodes=[_static("b")]),
+            _static("/a", subnodes=[_static("c")]),
+        )
+
+        assert _static_paths(merged.subnodes) == ["b", "c"]
 
     def test_first_path_is_a_prefix(self) -> None:
-        merged = ResourceNode.merge(
-            StaticResourceNode("/a", Resource("/a"), []),
-            StaticResourceNode("/ab", Resource("/ab"), []),
+        merged = EndpointNode.merge(
+            _static("/a", [_route("GET", "/a")]),
+            _static("/ab", [_route("POST", "/ab")]),
         )
 
-        assert isinstance(merged, StaticResourceNode)
+        assert isinstance(merged, StaticEndpointNode)
         assert merged.path == "/a"
-        assert [n.path for n in merged.subnodes if isinstance(n, StaticResourceNode)] == ["b"]
+        assert _methods(merged) == ["GET"]
+        assert _static_paths(merged.subnodes) == ["b"]
+        assert _methods(merged.subnodes[0]) == ["POST"]
 
     def test_second_path_is_a_prefix(self) -> None:
-        merged = ResourceNode.merge(
-            StaticResourceNode("/ab", Resource("/ab"), []),
-            StaticResourceNode("/a", Resource("/a"), []),
+        merged = EndpointNode.merge(
+            _static("/ab", [_route("POST", "/ab")]),
+            _static("/a", [_route("GET", "/a")]),
         )
 
-        assert isinstance(merged, StaticResourceNode)
+        assert isinstance(merged, StaticEndpointNode)
         assert merged.path == "/a"
+        assert _methods(merged) == ["GET"]
+        assert _static_paths(merged.subnodes) == ["b"]
+        assert _methods(merged.subnodes[0]) == ["POST"]
 
     def test_common_prefix_splits_both(self) -> None:
-        merged = ResourceNode.merge(
-            StaticResourceNode("/ab", Resource("/ab"), []),
-            StaticResourceNode("/ac", Resource("/ac"), []),
+        merged = EndpointNode.merge(
+            _static("/ab", [_route("GET", "/ab")]),
+            _static("/ac", [_route("POST", "/ac")]),
         )
 
-        assert isinstance(merged, StaticResourceNode)
+        assert isinstance(merged, StaticEndpointNode)
         assert merged.path == "/a"
-        assert merged.resource is None
-        assert sorted(n.path for n in merged.subnodes if isinstance(n, StaticResourceNode)) == ["b", "c"]
+        assert merged.endpoints == []
+        assert _static_paths(merged.subnodes) == ["b", "c"]
+        assert [_methods(node) for node in merged.subnodes] == [["GET"], ["POST"]]
 
-    def test_two_equal_patterns(self) -> None:
-        merged = ResourceNode.merge(
-            PatternResourceNode("id", None, None, Resource("/x", [_route("GET", "/x")]), []),
-            PatternResourceNode("id", None, None, None, []),
+    def test_paths_without_a_common_prefix_hang_under_an_empty_node(self) -> None:
+        merged = EndpointNode.merge(_static("a"), _static("b"))
+
+        assert isinstance(merged, StaticEndpointNode)
+        assert merged.path == ""
+        assert _static_paths(merged.subnodes) == ["a", "b"]
+
+    def test_equal_patterns_concatenate_endpoints(self) -> None:
+        merged = EndpointNode.merge(
+            _pattern("id", endpoints=[_route("GET", "/{id}")]),
+            _pattern("id", endpoints=[_route("POST", "/{id}")]),
         )
 
-        assert isinstance(merged, PatternResourceNode)
-        assert merged.resource is not None
+        assert isinstance(merged, PatternEndpointNode)
+        assert (merged.param_name, merged.norm_pattern) == ("id", "[^/]+")
+        assert _methods(merged) == ["GET", "POST"]
 
-    def test_two_patterns_without_resources(self) -> None:
-        merged = ResourceNode.merge(
-            PatternResourceNode("id", None, None, None, []),
-            PatternResourceNode("id", None, None, None, []),
+    def test_equal_patterns_merge_subnodes(self) -> None:
+        merged = EndpointNode.merge(
+            _pattern("id", subnodes=[_static("/b")]),
+            _pattern("id", subnodes=[_static("/c")]),
         )
 
-        assert merged.resource is None
-
-    def test_pattern_resource_from_the_second_node(self) -> None:
-        merged = ResourceNode.merge(
-            PatternResourceNode("id", None, None, None, []),
-            PatternResourceNode("id", None, None, Resource("/x"), []),
-        )
-
-        assert merged.resource is not None
+        assert _static_paths(merged.subnodes) == ["/"]
+        assert _static_paths(merged.subnodes[0].subnodes) == ["b", "c"]
 
     def test_different_patterns_are_rejected(self) -> None:
         with pytest.raises(ValueError, match="Cannot merge different pattern"):
-            ResourceNode.merge(
-                PatternResourceNode("id", r"\d+", None, None, []),
-                PatternResourceNode("name", r"\w+", None, None, []),
-            )
+            EndpointNode.merge(_pattern("id", r"\d+"), _pattern("name", r"\w+"))
+
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [
+            (("id", r"\d+"), ("id", r"\w+")),
+            (("id", None), ("name", None)),
+        ],
+        ids=["pattern differs", "name differs"],
+    )
+    def test_patterns_differing_in_one_attribute_are_rejected(
+        self,
+        first: tuple[str, str | None],
+        second: tuple[str, str | None],
+    ) -> None:
+        with pytest.raises(ValueError, match="Cannot merge different pattern"):
+            EndpointNode.merge(_pattern(*first), _pattern(*second))
 
     def test_mixing_static_and_pattern_is_rejected(self) -> None:
         with pytest.raises(TypeError, match="Cannot merge pattern path nodes"):
-            ResourceNode.merge(
-                StaticResourceNode("/a", None, []),
-                PatternResourceNode("id", None, None, None, []),
-            )
+            EndpointNode.merge(_static("/a"), _pattern("id"))
+        with pytest.raises(TypeError, match="Cannot merge pattern path nodes"):
+            EndpointNode.merge(_pattern("id"), _static("/a"))
 
-    def test_merge_subnodes_keeps_unrelated_nodes(self) -> None:
-        merged = ResourceNode.merge_subnodes(
+
+class TestMergeSubnodes:
+    def test_unrelated_nodes_are_kept(self) -> None:
+        merged = EndpointNode.merge_subnodes([_static("a"), _static("b"), _pattern("id"), _pattern("name", r"\w+")])
+
+        assert len(merged) == 4
+
+    def test_static_nodes_sharing_a_prefix_are_folded(self) -> None:
+        merged = EndpointNode.merge_subnodes([_static("abc"), _static("xyz"), _static("abd")])
+
+        assert _static_paths(merged) == ["ab", "xyz"]
+        assert _static_paths(merged[0].subnodes) == ["c", "d"]
+
+    def test_equal_pattern_nodes_are_folded(self) -> None:
+        merged = EndpointNode.merge_subnodes(
             [
-                StaticResourceNode("/a", None, []),
-                StaticResourceNode("b", None, []),
-                PatternResourceNode("id", None, None, None, []),
-                PatternResourceNode("id", None, None, None, []),
+                _pattern("id", endpoints=[_route("GET", "/{id}")]),
+                _pattern("id", endpoints=[_route("POST", "/{id}")]),
             ]
         )
 
-        assert len(merged) == 3
+        assert len(merged) == 1
+        assert sorted(_methods(merged[0])) == ["GET", "POST"]
 
-    def test_merge_subnodes_picks_the_longest_common_prefix(self) -> None:
-        merged = ResourceNode.merge_subnodes(
-            [
-                StaticResourceNode("abc", None, []),
-                StaticResourceNode("xyz", None, []),
-                StaticResourceNode("abd", None, []),
-            ]
-        )
-
-        paths = sorted(n.path for n in merged if isinstance(n, StaticResourceNode))
-        assert paths == ["ab", "xyz"]
-
-    def test_merge_subnodes_folds_every_node_sharing_a_prefix(self) -> None:
-        merged = ResourceNode.merge_subnodes(
-            [
-                StaticResourceNode("/abc", None, []),
-                StaticResourceNode("/xyz", None, []),
-            ]
-        )
-
-        assert [n.path for n in merged if isinstance(n, StaticResourceNode)] == ["/"]
+    def test_static_and_pattern_nodes_ignore_each_other(self) -> None:
+        assert len(EndpointNode.merge_subnodes([_pattern("id"), _static("a")])) == 2
+        assert len(EndpointNode.merge_subnodes([_static("a"), _pattern("id")])) == 2
 
 
-class TestRouter:
-    def test_dispatch_static_route(self) -> None:
-        router = Router()
-        route = _route("GET", "/items/all")
-        router.add_route(route)
+class TestEndpointTree:
+    def test_an_empty_tree_finds_nothing(self) -> None:
+        tree = EndpointTree[Route]()
 
-        assert router.dispatch(_Request("GET", "/items/all")) is route
+        assert tree.root_node is None
+        assert tree.get_node("/items", {}) is None
 
-    def test_dispatch_fills_path_params(self) -> None:
-        router = Router()
-        router.add_route(_route("GET", r"/items/{id:\d+}"))
-        request = _Request("GET", "/items/42")
+    def test_the_first_route_becomes_the_root(self) -> None:
+        item = _route("GET", "/items")
 
-        router.dispatch(request)
+        tree = _tree(item)
 
-        assert request.path_params == {"id": "42"}
+        assert isinstance(tree.root_node, StaticEndpointNode)
+        assert tree.root_node.endpoints == [item]
 
-    def test_dispatch_walks_several_branches(self) -> None:
-        router = Router()
-        router.add_route(_route("GET", "/items/all"))
+    def test_static_lookup(self) -> None:
+        item = _route("GET", "/items/all")
+
+        node = _tree(item).get_node("/items/all", {})
+
+        assert node is not None
+        assert node.endpoints == [item]
+
+    def test_lookup_fills_path_params(self) -> None:
+        item = _route("GET", r"/items/{id:\d+}/tags/{tag}")
+        path_params: dict[str, str] = {}
+
+        node = _tree(item).get_node("/items/42/tags/new", path_params)
+
+        assert node is not None
+        assert node.endpoints == [item]
+        assert path_params == {"id": "42", "tag": "new"}
+
+    def test_lookup_walks_several_branches(self) -> None:
         target = _route("GET", "/items/any")
-        router.add_route(target)
+        tree = _tree(_route("GET", "/items/all"), target, _route("GET", "/other"))
 
-        assert router.dispatch(_Request("GET", "/items/any")) is target
+        node = tree.get_node("/items/any", {})
 
-    def test_unknown_path_raises(self) -> None:
-        router = Router()
-        router.add_route(_route("GET", "/items"))
+        assert node is not None
+        assert node.endpoints == [target]
 
-        with pytest.raises(NotFoundDispatchError):
-            router.dispatch(_Request("GET", "/nope"))
+    def test_methods_of_one_static_path_share_a_node(self) -> None:
+        tree = _tree(_route("GET", "/items"), _route("POST", "/items"))
 
-    def test_empty_router_raises(self) -> None:
-        with pytest.raises(NotFoundDispatchError):
-            Router().dispatch(_Request("GET", "/items"))
+        assert sorted(_methods(tree.get_node("/items", {}))) == ["GET", "POST"]
 
-    def test_partial_match_raises(self) -> None:
-        router = Router()
-        router.add_route(_route("GET", "/items/all"))
+    def test_methods_of_one_parameter_path_share_a_node(self) -> None:
+        tree = _tree(_route("GET", "/items/{id}"), _route("PUT", "/items/{id}"))
 
-        with pytest.raises(NotFoundDispatchError):
-            router.dispatch(_Request("GET", "/items"))
+        assert sorted(_methods(tree.get_node("/items/42", {}))) == ["GET", "PUT"]
 
-    def test_node_without_a_resource_raises(self) -> None:
-        router = Router()
-        router.add_route(_route("GET", "/ab"))
-        router.add_route(_route("GET", "/ac"))
+    def test_equivalent_patterns_share_a_node(self) -> None:
+        tree = _tree(_route("GET", "/items/{id}"), _route("POST", "/items/{id:[^/]+}"))
 
-        with pytest.raises(NotFoundDispatchError):
-            router.dispatch(_Request("GET", "/a"))
+        assert sorted(_methods(tree.get_node("/items/42", {}))) == ["GET", "POST"]
 
-    def test_wrong_method_raises(self) -> None:
-        router = Router()
-        router.add_route(_route("GET", "/items"))
+    def test_different_patterns_keep_their_own_node(self) -> None:
+        tree = _tree(_route("GET", r"/items/{id:\d+}"), _route("POST", "/items/{name:[a-z]+}"))
 
-        with pytest.raises(MethodNotAllowedDispatchError):
-            router.dispatch(_Request("POST", "/items"))
+        assert _methods(tree.get_node("/items/42", {})) == ["GET"]
+        assert _methods(tree.get_node("/items/abc", {})) == ["POST"]
 
+    def test_an_unknown_path_finds_nothing(self) -> None:
+        assert _tree(_route("GET", "/items")).get_node("/nope", {}) is None
 
-class TestNodeInternals:
-    def test_the_base_match_is_abstract(self) -> None:
-        with pytest.raises(NotImplementedError):
-            ResourceNode(None, []).match("/a", {})
+    def test_a_partial_match_finds_nothing(self) -> None:
+        assert _tree(_route("GET", "/items/all")).get_node("/items", {}) is None
 
-    def test_two_parameters_chain_static_nodes(self) -> None:
-        node = ResourceNode.from_resource(Resource("/a/{x}/b/{y}/c"))
+    def test_a_path_that_no_subnode_matches_finds_nothing(self) -> None:
+        tree = _tree(_route("GET", "/a/b"), _route("GET", "/a/c"))
 
-        assert isinstance(node, StaticResourceNode)
-        first = node.subnodes[0]
-        assert isinstance(first, PatternResourceNode)
-        middle = first.subnodes[0]
-        assert isinstance(middle, StaticResourceNode)
-        assert middle.path == "/b/"
+        assert tree.get_node("/a/d", {}) is None
 
-    def test_nodes_without_a_common_prefix_stay_apart(self) -> None:
-        merged = ResourceNode.merge_subnodes([StaticResourceNode("a", None, []), StaticResourceNode("b", None, [])])
+    def test_a_path_longer_than_every_route_finds_nothing(self) -> None:
+        assert _tree(_route("GET", "/items")).get_node("/items/42", {}) is None
 
-        assert sorted(n.path for n in merged if isinstance(n, StaticResourceNode)) == ["a", "b"]
+    def test_an_empty_request_path_finds_nothing(self) -> None:
+        assert _tree(_route("GET", "/items")).get_node("", {}) is None
 
-    def test_a_static_node_ignores_pattern_nodes_when_merging(self) -> None:
-        merged = ResourceNode.merge_subnodes(
-            [PatternResourceNode("id", None, None, None, []), StaticResourceNode("a", None, [])]
-        )
+    def test_a_split_node_carries_no_endpoint(self) -> None:
+        tree = _tree(_route("GET", "/ab"), _route("GET", "/ac"))
 
-        assert len(merged) == 2
+        node = tree.get_node("/a", {})
 
-    def test_a_pattern_that_does_not_match_returns_zero(self) -> None:
-        node = PatternResourceNode("id", r"\d+", None, None, [])
-
-        assert node.match("abc", {}) == 0
-
-    def test_a_path_that_no_subnode_matches_is_not_found(self) -> None:
-        router = Router()
-        router.add_route(_route("GET", "/a/b"))
-        router.add_route(_route("GET", "/a/c"))
-
-        with pytest.raises(NotFoundDispatchError):
-            router.dispatch(_Request("GET", "/a/d"))
+        assert node is not None
+        assert node.endpoints == []
