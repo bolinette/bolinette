@@ -67,25 +67,25 @@ class Configuration:
 
     @staticmethod
     def _init_from_os() -> dict[str, dict[str, Any]]:
-        _vars: dict[str, str] = {}
+        variables: dict[str, str] = {}
         prefix_len = len(Configuration._OS_ENV_PREFIX)
         for var in os.environ:
             if var.startswith(Configuration._OS_ENV_PREFIX):
-                _vars[var[prefix_len:]] = os.environ[var]
-        _env: dict[str, Any] = {}
-        for key, value in _vars.items():
+                variables[var[prefix_len:]] = os.environ[var]
+        env: dict[str, Any] = {}
+        for key, value in variables.items():
             path = [s.lower() for s in key.split("__")]
-            _node = _env
+            node = env
             for p in path[:-1]:
-                if p not in _node:
-                    _node[p] = {}
-                _node = _node[p]
-            if not isinstance(_node, dict) or path[-1] in _node:
+                if p not in node:
+                    node[p] = {}
+                node = node[p]
+            if not isinstance(node, dict) or path[-1] in node:
                 raise ConfigurationError(
                     f"OS variable '{Configuration._OS_ENV_PREFIX}{key}' conflicts with other variables"
                 )
-            _node[path[-1]] = value
-        return _env
+            node[path[-1]] = value
+        return env
 
     def _init_from_file(self, file_name: str) -> dict[str, dict[str, Any]]:
         try:

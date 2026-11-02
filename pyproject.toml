@@ -59,6 +59,7 @@ reportDeprecated = "none"
 line-length = 120
 
 [tool.ruff.lint]
+preview = true
 extend-select = [
     "E",
     "W",
@@ -90,17 +91,18 @@ extend-select = [
     "RSE",
     "T20",
 ]
+ignore = ["unused-async"]
 fixable = ["ALL"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["bolinette"]
 
 [tool.ruff.lint.per-file-ignores]
-"**/__init__.py" = ["I001"]
-"**/__main__.py" = ["T201"]
-"**/_bundled/*" = ["T201"]
-"scripts/*" = ["T201"]
-"tests/**" = ["ASYNC240"]
+"**/__init__.py" = ["unsorted-imports"]
+"**/__main__.py" = ["print"]
+"**/_bundled/*" = ["print"]
+"scripts/*" = ["print"]
+"tests/**" = ["blocking-path-method-in-async-function", "unnecessary-lambda", "unnecessary-dunder-call", "class-as-data-structure"]
 
 [tool.coverage.run]
 concurrency = ["greenlet", "thread"]

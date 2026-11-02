@@ -1,5 +1,6 @@
 import inspect
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Annotated, Any, ClassVar, Literal, cast, get_type_hints
 
 import sqlalchemy as sa
@@ -20,11 +21,11 @@ _API_CONTROLLER_TW = wrap_type(ApiController[Any])
 _PATH_PARAM_TYPES: tuple[type[Any], ...] = (int, float, bool, str)
 
 
+@dataclass(frozen=True, slots=True)
 class AutorouteMeta:
     KEY: ClassVar[str] = "__blnt_api_autoroute_meta__"
 
-    def __init__(self, kind: AutorouteKind) -> None:
-        self.kind: AutorouteKind = kind
+    kind: AutorouteKind
 
 
 def _mark[FuncT: Callable[..., Any]](func: FuncT, kind: AutorouteKind) -> FuncT:

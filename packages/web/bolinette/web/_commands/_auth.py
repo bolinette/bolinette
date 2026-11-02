@@ -45,26 +45,26 @@ def _generate_rsa_key(size: int, outdir: str, keyname: str, passphrase: bytes | 
         crypto_serial.BestAvailableEncryption(passphrase) if passphrase else crypto_serial.NoEncryption(),
     )
     keyhash = hashlib.blake2s(private_bytes).hexdigest()
-    with open(output_path / f"{keyname}.pem", "wb") as priv_key_f:
-        priv_key_f.write(private_bytes)
+    (output_path / f"{keyname}.pem").write_bytes(private_bytes)
 
     public_key = private_key.public_key()
     public_bytes = public_key.public_bytes(
         crypto_serial.Encoding.PEM,
         crypto_serial.PublicFormat.SubjectPublicKeyInfo,
     )
-    with open(output_path / f"{keyname}.pem.pub", "wb") as pub_key_f:
-        pub_key_f.write(public_bytes)
+    (output_path / f"{keyname}.pem.pub").write_bytes(public_bytes)
 
     if jwk:
         private_jwk: dict[str, Any] = jwt.algorithms.RSAAlgorithm.to_jwk(private_key, as_dict=True)
         private_jwk = {"kid": keyhash, **private_jwk}
-        with open(output_path / f"{keyname}.private.jwk.json", "w") as jwk_priv_f:
-            jwk_priv_f.write(json.dumps(private_jwk, indent=2, separators=(",", ": ")))
+        (output_path / f"{keyname}.private.jwk.json").write_text(
+            json.dumps(private_jwk, indent=2, separators=(",", ": "))
+        )
         public_jwk: dict[str, Any] = jwt.algorithms.RSAAlgorithm.to_jwk(public_key, as_dict=True)
         public_jwk = {"kid": keyhash, **public_jwk}
-        with open(output_path / f"{keyname}.public.jwk.json", "w") as jwk_pub_f:
-            jwk_pub_f.write(json.dumps(public_jwk, indent=2, separators=(",", ": ")))
+        (output_path / f"{keyname}.public.jwk.json").write_text(
+            json.dumps(public_jwk, indent=2, separators=(",", ": "))
+        )
 
 
 def _checked_size(algo: str, size: int | None, default: int) -> int:
@@ -100,8 +100,7 @@ def _generate_encryption_key(algo: EncryptionAlgorithm, size: int | None, outdir
             key = aead.AESGCMSIV.generate_key(_checked_size(algo, size, 128))
 
     output_path = _prepare_outdir(outdir)
-    with open(output_path / f"{keyname}.aes", "wb") as f:
-        f.write(key)
+    (output_path / f"{keyname}.aes").write_bytes(key)
 
 
 async def new_rsa_key(

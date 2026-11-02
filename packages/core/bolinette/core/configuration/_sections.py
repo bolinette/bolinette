@@ -1,5 +1,6 @@
 from collections.abc import Callable
-from typing import Any, Literal, overload
+from dataclasses import dataclass
+from typing import Any, ClassVar, Literal, overload
 
 from bolinette.core import meta
 from bolinette.core.mapping import BolinetteModel
@@ -24,18 +25,18 @@ class CoreConfigSection(BolinetteModel):
     logging: list[StreamLoggingConfig | FileLoggingConfig] | None = None
 
 
+@dataclass(frozen=True, slots=True)
 class ConfigSectionMeta:
-    META_KEY = "__blnt_config_section_meta__"
+    META_KEY: ClassVar[str] = "__blnt_config_section_meta__"
 
-    def __init__(self, name: str) -> None:
-        self.name = name
+    name: str
 
 
+@dataclass(frozen=True, slots=True)
 class ConfigSection[T: BolinetteModel]:
-    def __init__(self, type: type[T], name: str, value: T) -> None:
-        self.type = type
-        self.name = name
-        self.value = value
+    type: type[T]
+    name: str
+    value: T
 
 
 def _set_env_meta(cls: type[Any], name: str) -> None:

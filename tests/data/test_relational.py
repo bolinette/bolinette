@@ -342,7 +342,7 @@ class TestRepository:
         _register(cache)
         blnt = await make_app()
 
-        with pytest.raises(RuntimeError):  # noqa: PT012  the raise must happen inside the scope
+        with pytest.raises(RuntimeError):  # ruff: ignore[pytest-raises-with-multiple-statements]  the raise must happen inside the scope
             async with blnt.injector.get_scoped_injector() as scope:
                 repo = await scope.require(UserRepository)
                 user = User(name="Bob")
@@ -359,7 +359,7 @@ class TestRepository:
         _register(cache)
         blnt = await make_app()
 
-        with pytest.raises(RuntimeError):  # noqa: PT012  the raise must happen inside the scope
+        with pytest.raises(RuntimeError):  # ruff: ignore[pytest-raises-with-multiple-statements]  the raise must happen inside the scope
             async with blnt.injector.get_scoped_injector() as scope:
                 repo = await scope.require(UserRepository)
                 transaction = await scope.require(AsyncTransaction)
@@ -515,7 +515,7 @@ class TestTransaction:
         _register(cache)
         blnt = await make_app()
 
-        with pytest.raises(RuntimeError):  # noqa: PT012  the raise must happen inside the scope
+        with pytest.raises(RuntimeError):  # ruff: ignore[pytest-raises-with-multiple-statements]  the raise must happen inside the scope
             async with blnt.injector.get_scoped_injector() as scope:
                 repo = await scope.require(UserRepository)
                 repo.add(User(name="Bob"))
@@ -529,7 +529,7 @@ class TestTransaction:
         _register(cache)
         blnt = await make_app()
 
-        with pytest.raises(IntegrityError):  # noqa: PT012  the scope must close to flush
+        with pytest.raises(IntegrityError):  # ruff: ignore[pytest-raises-with-multiple-statements]  the scope must close to flush
             async with blnt.injector.get_scoped_injector() as scope:
                 repo = await scope.require(UserRepository)
                 repo.add(User(id=1, name="Bob"))

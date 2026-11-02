@@ -133,5 +133,5 @@ async def make_bolinette(
     loaded = register_extensions(() if extensions is None else extensions, services, app_cache)
     services.add_singleton(LoadedExtensions, _make_instance_resolver(LoadedExtensions, LoadedExtensions(loaded)))
     injector = AsyncInjector(services)
-    await injector.__aenter__()
+    await injector.__aenter__()  # ruff: ignore[unnecessary-dunder-call]
     return await injector.require(Bolinette)

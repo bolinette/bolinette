@@ -1,9 +1,17 @@
-import os
 import re
 from abc import ABC, abstractmethod
 from typing import override
 
 from bolinette.web._endpoints._objects import Endpoint
+
+
+def _common_prefix(a: str, b: str) -> str:
+    length = 0
+    for char_a, char_b in zip(a, b, strict=False):
+        if char_a != char_b:
+            break
+        length += 1
+    return a[:length]
 
 
 class EndpointNode[T: Endpoint](ABC):
@@ -73,7 +81,7 @@ class EndpointNode[T: Endpoint](ABC):
                 [*n1.endpoints, *n2.endpoints],
                 EndpointNode.merge_subnodes([*n1.subnodes, *n2.subnodes]),
             )
-        common_path = os.path.commonprefix([n1.path, n2.path])
+        common_path = _common_prefix(n1.path, n2.path)
         if common_path == n1.path:
             return StaticEndpointNode(
                 common_path,
@@ -114,7 +122,7 @@ class EndpointNode[T: Endpoint](ABC):
                 for node_index, merged_node in enumerate(merged_nodes):
                     if not isinstance(merged_node, StaticEndpointNode):
                         continue
-                    common_path = os.path.commonprefix([node.path, merged_node.path])
+                    common_path = _common_prefix(node.path, merged_node.path)
                     if not len(common_path):
                         continue
                     if closest_match is None or len(common_path) > len(closest_match[0]):

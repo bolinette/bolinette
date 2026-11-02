@@ -37,8 +37,8 @@ def dispatch_error_handler(
 ) -> Any:
     match args:
         case (error_t,):
-            _handler = None
-        case (error_t, _handler):
+            func = None
+        case (error_t, func):
             pass
         case _:
             raise TypeError(args)
@@ -50,6 +50,6 @@ def dispatch_error_handler(
         )
         return handler
 
-    if _handler is None:
+    if func is None:
         return decorator
-    return decorator(_handler)
+    return decorator(func)

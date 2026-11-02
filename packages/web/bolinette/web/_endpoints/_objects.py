@@ -40,7 +40,7 @@ class EndpointBucket[T: EndpointProperties]:
         return bucket
 
 
-class PathParams(dict[str, str]):
+class PathParams(dict[str, str]):  # ruff: ignore[subclass-builtin]
     pass
 
 

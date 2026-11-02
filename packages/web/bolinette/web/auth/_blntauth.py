@@ -1,6 +1,7 @@
 import base64
 import os
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, cast
@@ -88,10 +89,10 @@ def blnt_auth_user_transformer[TransT: BlntAuthUserTransformer[Any, Any, Any]](
     return decorator
 
 
+@dataclass(frozen=True, slots=True)
 class BolinetteJwt:
-    def __init__(self, access_token: str, refresh_token: str) -> None:
-        self.access_token = access_token
-        self.refresh_token = refresh_token
+    access_token: str
+    refresh_token: str
 
 
 class BlntAuthCryptoImports:
@@ -181,8 +182,7 @@ class BolinetteAuthProvider:
                             "Bolinette auth: HMAC algorithm must specify a "
                             "'key' or 'key_file' in the 'blntauth' config."
                         )
-                    with open(Path(keyfile)) as f:
-                        key = f.read()
+                    key = Path(keyfile).read_text()
                 self.encode_key = self.decode_key = key
             case "RS256" | "RS384" | "RS512":
                 rsa_config = cast(SigningRsa, config.signing)
@@ -227,19 +227,16 @@ class BolinetteAuthProvider:
                 cipher_cls = self.crypto.aead.AESOCB3
             case "AESGCMSIV":
                 cipher_cls = self.crypto.aead.AESGCMSIV
-        with open(Path(config.encryption.file), "rb") as f:
-            key = f.read()
+        key = Path(config.encryption.file).read_bytes()
         self.encrypt_cipher = cipher_cls(key)
 
     def _load_private_pem_key(self, key: bytes | Path) -> "PrivateKeyTypes":
         if isinstance(key, Path):
-            with open(key, "rb") as f:
-                key = f.read()
+            key = Path(key).read_bytes()
         return self.crypto.serialization.load_pem_private_key(key, self.passphrase)
 
     def _load_private_rsa_jwk_key(self, path: Path) -> "RSAPrivateKey":
-        with open(path) as f:
-            content = f.read()
+        content = Path(path).read_text()
         key = self.crypto.algorithms.RSAAlgorithm.from_jwk(content)
         if not isinstance(key, self.crypto.rsa.RSAPrivateKey):
             raise InitError(f"Bolinette auth: file {path} does not contain a private RSA JWK.")
@@ -247,13 +244,11 @@ class BolinetteAuthProvider:
 
     def _load_public_pem_key(self, key: bytes | Path) -> "PublicKeyTypes":
         if isinstance(key, Path):
-            with open(key, "rb") as f:
-                key = f.read()
+            key = Path(key).read_bytes()
         return self.crypto.serialization.load_pem_public_key(key, self.passphrase)
 
     def _load_public_rsa_jwk_key(self, path: Path) -> "RSAPublicKey":
-        with open(path) as f:
-            content = f.read()
+        content = Path(path).read_text()
         key = self.crypto.algorithms.RSAAlgorithm.from_jwk(content)
         if not isinstance(key, self.crypto.rsa.RSAPublicKey):
             raise InitError(f"Bolinette auth: file {path} does not contain a public RSA JWK.")

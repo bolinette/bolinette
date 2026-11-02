@@ -26,10 +26,7 @@ class FSFolder(FSNode):
         raise KeyError(f"Child node {child_name} not found in {self.path}")
 
     def __contains__(self, child_name: str) -> bool:
-        for child in self.children:
-            if child.path.name == child_name:
-                return True
-        return False
+        return any(child.path.name == child_name for child in self.children)
 
     def find(self, path: Path) -> FSNode | None:
         parts = path.parts

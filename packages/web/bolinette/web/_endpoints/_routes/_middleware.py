@@ -1,4 +1,5 @@
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 
 from peritype import TWrap, wrap_type
@@ -15,10 +16,10 @@ class Middleware[**MdlwInitP](Protocol):
     async def handle(self, next: Callable[[], Awaitable[Any]]) -> Any: ...
 
 
+@dataclass(frozen=True, slots=True)
 class MiddlewareMeta:
-    def __init__(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
-        self.args = args
-        self.kwargs = kwargs
+    args: tuple[Any, ...]
+    kwargs: dict[str, Any]
 
 
 class MiddlewareBag:

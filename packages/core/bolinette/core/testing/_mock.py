@@ -44,9 +44,9 @@ class _MockWrapper[MockedT]:
     def _get_mocked_attr(_cls: type[MockedT], instance: MockedT, name: str) -> Any:
         if name == "__class__":
             return _cls
-        _meta = meta.get(type(instance), _MockedMeta.KEY)
-        if name in _meta:
-            return _meta[name]
+        mock_meta = meta.get(type(instance), _MockedMeta.KEY)
+        if name in mock_meta:
+            return mock_meta[name]
         raise KeyError(f"'{name}' attribute has not been mocked in {_cls}")
 
     @staticmethod
@@ -54,12 +54,12 @@ class _MockWrapper[MockedT]:
         def _get_attr(instance: object, name: str) -> Any:
             return _MockWrapper._get_mocked_attr(_cls, instance, name)  # pyright: ignore[reportUnknownMemberType]
 
-        _t = type(f"{_cls.__name__}__Mocked", (_cls,), {})
-        _t.__init__ = lambda _: None  # pyright: ignore[reportAttributeAccessIssue]
-        _t.__repr__ = lambda _: f"<Mocked[{_cls.__name__}]>"  # pyright: ignore[reportAttributeAccessIssue]
-        _t.__getattribute__ = _get_attr
-        meta.set(_t, _MockedMeta.KEY, _MockedMeta(_cls))
-        return _t  # pyright: ignore[reportReturnType]
+        mocked_cls = type(f"{_cls.__name__}__Mocked", (_cls,), {})
+        mocked_cls.__init__ = lambda _: None  # pyright: ignore[reportAttributeAccessIssue]
+        mocked_cls.__repr__ = lambda _: f"<Mocked[{_cls.__name__}]>"  # pyright: ignore[reportAttributeAccessIssue]
+        mocked_cls.__getattribute__ = _get_attr
+        meta.set(mocked_cls, _MockedMeta.KEY, _MockedMeta(_cls))
+        return mocked_cls  # pyright: ignore[reportReturnType]
 
     def setup_callable[**FuncP, FuncT](
         self,
@@ -73,13 +73,13 @@ class _MockWrapper[MockedT]:
         expr: ExpressionNode = func(ExpressionTree.new())  # pyright: ignore[reportAssignmentType, reportArgumentType]
         ExpressionTree.ensure_attribute_chain(expr)
         name = ExpressionTree.get_attribute(expr)
-        _meta = meta.get(self._cls, _MockedMeta.KEY)
-        _meta[name] = value
+        mock_meta = meta.get(self._cls, _MockedMeta.KEY)
+        mock_meta[name] = value
         return self
 
     def dummy(self, value: bool = True) -> "_MockWrapper[MockedT]":
-        _meta = meta.get(self._cls, _MockedMeta.KEY)
-        _meta.dummy = value
+        mock_meta = meta.get(self._cls, _MockedMeta.KEY)
+        mock_meta.dummy = value
         return self
 
 

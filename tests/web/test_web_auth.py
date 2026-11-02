@@ -519,7 +519,7 @@ class TestLoginController:
         await blnt.dispose()
 
 
-from bolinette.core.mapping import BolinetteModel  # noqa: E402
+from bolinette.core.mapping import BolinetteModel  # ruff: ignore[module-import-not-at-top-of-file]
 
 
 class LoginPayload(BolinetteModel):
