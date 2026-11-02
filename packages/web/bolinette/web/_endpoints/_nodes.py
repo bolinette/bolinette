@@ -137,7 +137,7 @@ class EndpointNode[T: Endpoint](ABC):
                 merged_nodes.append(node)
             else:
                 merged_nodes[closest_match[1]] = EndpointNode.merge(node, closest_match[2])
-        return merged_nodes
+        return sorted(merged_nodes, key=lambda node: isinstance(node, PatternEndpointNode))
 
 
 class StaticEndpointNode[T: Endpoint](EndpointNode[T]):

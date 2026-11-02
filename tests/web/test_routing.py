@@ -411,6 +411,17 @@ class TestMergeSubnodes:
         assert len(merged) == 1
         assert sorted(_methods(merged[0])) == ["GET", "POST"]
 
+    def test_static_nodes_come_before_pattern_nodes(self) -> None:
+        merged = EndpointNode.merge_subnodes([_pattern("id"), _static("a"), _pattern("name", r"\w+"), _static("b")])
+
+        assert [type(node) for node in merged] == [
+            StaticEndpointNode,
+            StaticEndpointNode,
+            PatternEndpointNode,
+            PatternEndpointNode,
+        ]
+        assert _static_paths(merged) == ["a", "b"]
+
     def test_static_and_pattern_nodes_ignore_each_other(self) -> None:
         assert len(EndpointNode.merge_subnodes([_pattern("id"), _static("a")])) == 2
         assert len(EndpointNode.merge_subnodes([_static("a"), _pattern("id")])) == 2
@@ -496,10 +507,63 @@ class TestEndpointTree:
     def test_an_empty_request_path_finds_nothing(self) -> None:
         assert _tree(_route("GET", "/items")).get_node("", {}) is None
 
-    def test_a_split_node_carries_no_endpoint(self) -> None:
+    def test_a_split_node_without_endpoint_finds_nothing(self) -> None:
         tree = _tree(_route("GET", "/ab"), _route("GET", "/ac"))
 
-        node = tree.get_node("/a", {})
+        assert tree.get_node("/a", {}) is None
+
+    @pytest.mark.parametrize("order", [("/items/{id}", "/items/all"), ("/items/all", "/items/{id}")])
+    def test_a_static_segment_wins_over_a_parameter(self, order: tuple[str, str]) -> None:
+        tree = _tree(*(_route("GET", path) for path in order))
+        path_params: dict[str, str] = {}
+
+        node = tree.get_node("/items/all", path_params)
 
         assert node is not None
-        assert node.endpoints == []
+        assert [e.path for e in node.endpoints] == ["/items/all"]
+        assert path_params == {}
+
+    def test_a_parameter_still_matches_next_to_a_static_segment(self) -> None:
+        tree = _tree(_route("GET", "/items/all"), _route("GET", "/items/{id}"))
+        path_params: dict[str, str] = {}
+
+        node = tree.get_node("/items/42", path_params)
+
+        assert node is not None
+        assert [e.path for e in node.endpoints] == ["/items/{id}"]
+        assert path_params == {"id": "42"}
+
+    def test_a_static_branch_without_endpoint_falls_back_on_the_parameter(self) -> None:
+        tree = _tree(_route("GET", "/items/{id}"), _route("GET", "/items/all/x"))
+        path_params: dict[str, str] = {}
+
+        node = tree.get_node("/items/all", path_params)
+
+        assert node is not None
+        assert [e.path for e in node.endpoints] == ["/items/{id}"]
+        assert path_params == {"id": "all"}
+
+    def test_only_the_matched_branch_fills_path_params(self) -> None:
+        tree = _tree(_route("GET", "/items/{id}/a"), _route("GET", "/items/{name}/b"))
+        path_params: dict[str, str] = {}
+
+        node = tree.get_node("/items/42/b", path_params)
+
+        assert node is not None
+        assert [e.path for e in node.endpoints] == ["/items/{name}/b"]
+        assert path_params == {"name": "42"}
+
+    def test_a_failed_lookup_leaves_path_params_untouched(self) -> None:
+        tree = _tree(_route("GET", "/items/{id}/a"))
+        path_params = {"kept": "yes"}
+
+        assert tree.get_node("/items/42/b", path_params) is None
+        assert path_params == {"kept": "yes"}
+
+    def test_found_path_params_are_added_to_the_given_ones(self) -> None:
+        tree = _tree(_route("GET", "/items/{id}"))
+        path_params = {"kept": "yes"}
+
+        tree.get_node("/items/42", path_params)
+
+        assert path_params == {"kept": "yes", "id": "42"}
