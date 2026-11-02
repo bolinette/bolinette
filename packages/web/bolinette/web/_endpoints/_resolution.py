@@ -56,20 +56,19 @@ def convert_value(mapper: Mapper, value: Any, required: TWrap[Any], name: str) -
 
 
 def map_payload(mapper: Mapper, body: Any, required: TWrap[Any], endpoint: Route | Channel) -> Any:
-    if is_value_type(required):
-        try:
-            return convert_value(mapper, body, required, "payload")
-        except ConversionError as err:
-            raise invalid_payload(required, endpoint) from err
+    value_payload = is_value_type(required)
     match body:
         case dict():
             src_cls: type[Any] = dict[str, Any]
         case list():
             src_cls = list[Any]
+        case _ if value_payload:
+            src_cls = cast(type[Any], type(body))
         case _:
             raise invalid_payload(required, endpoint)
+    dest_cls = required.value_type if value_payload else required.nodes[0].origin
     try:
-        return mapper.map(src_cls, required.nodes[0].origin, body, validate=True)
+        return mapper.map(src_cls, dest_cls, body, validate=True)
     except ValidationError as err:
         raise build_payload_error(err, required, endpoint) from err
 

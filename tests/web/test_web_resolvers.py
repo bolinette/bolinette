@@ -367,7 +367,7 @@ class TestPayload:
         result = await client.json_request("POST", "/b", "abc")
 
         assert result.status == 400
-        assert result.json()["errors"][0]["code"] == "payload.invalid"
+        assert result.json()["errors"][0]["code"] == "payload.parameter.wrong_type"
 
     async def test_dict_body_for_a_scalar_annotation_is_invalid(self, make_app: AppFactory, cache: Cache) -> None:
         @controller("b", cache=cache)
@@ -380,7 +380,7 @@ class TestPayload:
         result = await client.json_request("POST", "/b", {"name": "a"})
 
         assert result.status == 400
-        assert result.json()["errors"][0]["code"] == "payload.invalid"
+        assert result.json()["errors"][0]["code"] == "payload.parameter.wrong_type"
 
     async def test_no_body_is_expected(self, make_app: AppFactory, cache: Cache) -> None:
         @controller("b", cache=cache)

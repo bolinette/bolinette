@@ -626,15 +626,15 @@ class TestMessageMapping:
         assert _errors(socket) == [(400, "payload.expected", {})]
 
     @pytest.mark.parametrize(
-        ("annotation", "data"),
+        ("annotation", "data", "expected"),
         [
-            (str, 42),
-            (int, "abc"),
-            (int, 1.5),
-            (str, {"a": 1}),
-            (int | None, [1]),
-            (_Post, "hello"),
-            (list[int], 42),
+            (str, 42, "payload.parameter.wrong_type"),
+            (int, "abc", "payload.parameter.wrong_type"),
+            (int, 1.5, "payload.parameter.wrong_type"),
+            (str, {"a": 1}, "payload.parameter.wrong_type"),
+            (int | None, [1], "payload.parameter.wrong_type"),
+            (_Post, "hello", "payload.invalid"),
+            (list[int], 42, "payload.invalid"),
         ],
         ids=[
             "integer for text",
@@ -647,12 +647,12 @@ class TestMessageMapping:
         ],
     )
     async def test_data_of_the_wrong_shape_is_invalid(
-        self, make_app: AppFactory, cache: Cache, annotation: Any, data: Any
+        self, make_app: AppFactory, cache: Cache, annotation: Any, data: Any, expected: str
     ) -> None:
         received, socket = await self._receive(make_app, cache, annotation, data)
 
         assert received == []
-        assert [(status, code) for status, code, _ in _errors(socket)] == [(400, "payload.invalid")]
+        assert [(status, code) for status, code, _ in _errors(socket)] == [(400, expected)]
 
     async def test_a_model_with_a_missing_field_is_refused(self, make_app: AppFactory, cache: Cache) -> None:
         received, socket = await self._receive(make_app, cache, _Post, {"author": "bob"})

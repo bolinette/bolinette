@@ -49,7 +49,7 @@ requires-dist = [
     { name = "escondite", specifier = ">=0.1.2" },
     { name = "hafersack", specifier = ">=0.1.0" },
     { name = "mirino", specifier = ">=0.1.0" },
-    { name = "muotti", extras = ["pydantic"], specifier = ">=0.1.0" },
+    { name = "muotti", extras = ["pydantic"], specifier = ">=0.2.0" },
     { name = "peritype", specifier = ">=0.8.0" },
     { name = "pydantic", specifier = ">=2.12.5" },
     { name = "saihai", specifier = ">=0.1.0" },
@@ -452,16 +452,16 @@ wheels = [
 
 [[package]]
 name = "muotti"
-version = "0.1.0"
+version = "0.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "escondite" },
     { name = "mirino" },
     { name = "peritype" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b4/fd/242fccb32c989878f8cdd46bb197b52d0502c2bca26c229b2817ff5e6481/muotti-0.1.0.tar.gz", hash = "sha256:3f6c1001f1b07e6a8172b33ffda68dc58b3731653937fab1dcec36eebca834e5", size = 16326, upload-time = "2026-09-18T15:59:07.108Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e9/5c/8d232f5682c860e4a076334c8bd1c631d820818e2465432406f8b8a47c67/muotti-0.2.0.tar.gz", hash = "sha256:82c52795efd438052a618e86cff544fe2be7086a8ad012a9fe535d07decfe06a", size = 17953, upload-time = "2026-10-15T09:32:34.744Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b5/0b/eb8073b6462cd916817d56afc7af0e55f5736cc9c8a41ba8ef45fbd554f0/muotti-0.1.0-py3-none-any.whl", hash = "sha256:9500a3a3a29e67b3e0ec784425a885c1edbfa6762d123bd46dfed9682d3f5054", size = 25202, upload-time = "2026-09-18T15:59:05.69Z" },
+    { url = "https://files.pythonhosted.org/packages/31/34/b7e2ff119bfe973980cbc2cc128a3a7a329c7129f562ebf4c0a065842e19/muotti-0.2.0-py3-none-any.whl", hash = "sha256:ceab179cd50ba18d3aee05ed7861a3081360ad8732f943a1fc4bedc5ad3c1b1e", size = 25347, upload-time = "2026-10-15T09:32:33.793Z" },
 ]
 
 [package.optional-dependencies]
