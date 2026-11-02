@@ -1,7 +1,7 @@
 import json
-from collections.abc import Generator
+from collections.abc import Awaitable, Callable, Generator
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, override
 
 import pytest
 from escondite import Cache
@@ -9,23 +9,33 @@ from peritype import wrap_func, wrap_type
 from soupape import ServiceCollection
 
 from bolinette.core import meta
+from bolinette.core.exceptions import InitError
 from bolinette.web import (
+    ActionPayload,
+    ActionRequest,
     AsgiApplication,
+    ChannelAction,
+    ChannelGate,
     Message,
     PathParam,
     WebSocketContext,
     WebSocketResponse,
     channel,
+    channel_action,
     dispatch_error_handler,
     get,
     topic,
+    with_gate,
+    without_gate,
 )
-from bolinette.web._endpoints import Channel, ChannelProperties, EndpointBucket
+from bolinette.web._endpoints import Channel, ChannelProperties, EndpointBucket, PathParams
 from bolinette.web._endpoints._channels import ChannelDispatcher, WebSocketTopicMeta
+from bolinette.web._endpoints._channels._gate import ChannelGateBag
 from bolinette.web._endpoints._routes import RouteDispatcher
 from bolinette.web.exceptions import (
     BadRequestError,
     ChannelNotFoundDispatchError,
+    ForbiddenError,
     NotFoundDispatchError,
     RouteNotFoundDispatchError,
 )
@@ -57,6 +67,12 @@ class _Socket:
         self.sent.append(kwargs["json"])
 
 
+class _BrokenSocket(_Socket):
+    @override
+    async def send(self, **kwargs: Any) -> None:
+        raise ConnectionError("socket is gone")
+
+
 class _Later:
     def __init__(self, calls: list[str]) -> None:
         self.calls = calls
@@ -79,6 +95,67 @@ class _Deferred:
     def __await__(self) -> Generator[Any, None, Any]:
         yield from ()
         return self.value
+
+
+class _GateTracer:
+    def options(self, calls: list[str], tag: str = "gate") -> None:
+        self.calls = calls
+        self.tag = tag
+
+    async def handle(self, next: Callable[[], Awaitable[Any]]) -> Any:
+        self.calls.append(f"in:{self.tag}")
+        result = await next()
+        self.calls.append(f"out:{self.tag}")
+        return result
+
+
+class _GateMarker:
+    def options(self, calls: list[str]) -> None:
+        self.calls = calls
+
+    async def handle(self, next: Callable[[], Awaitable[Any]]) -> Any:
+        self.calls.append("marker")
+        return await next()
+
+
+class _GateBlocker:
+    def options(self) -> None:
+        pass
+
+    async def handle(self, next: Callable[[], Awaitable[Any]]) -> Any:
+        return None
+
+
+class _GateFailer:
+    def options(self) -> None:
+        pass
+
+    async def handle(self, next: Callable[[], Awaitable[Any]]) -> Any:
+        raise ForbiddenError("Gate closed", "test.gate.closed")
+
+
+class _GateWitness:
+    def __init__(self, request: ActionRequest, endpoint: Channel, path_params: PathParams) -> None:
+        self.request = request
+        self.endpoint = endpoint
+        self.path_params = path_params
+
+    def options(self, seen: list[tuple[str, str, dict[str, str]]]) -> None:
+        self.seen = seen
+
+    async def handle(self, next: Callable[[], Awaitable[Any]]) -> Any:
+        self.seen.append((self.request.action.name, self.endpoint.path, dict(self.path_params)))
+        return await next()
+
+
+@dataclass
+class _Shout:
+    path: str
+    text: str
+
+
+def _gate_bag(obj: Any) -> ChannelGateBag:
+    return meta.get(obj, ChannelGateBag.KEY)
 
 
 def _sub(path: Any) -> dict[str, Any]:
@@ -544,7 +621,7 @@ class TestMessageMapping:
             received.append(data)
 
         on_message.__annotations__["data"] = Annotated[annotation, Message()]
-        topic("chat", cache=cache)(type("Chat", (), {"on_message": channel("rooms")(on_message)}))
+        topic(type("Chat", (), {"on_message": channel(on_message, "rooms")}), "chat", cache=cache)
         dispatcher = await _dispatcher(make_app)
         socket = _Socket()
 
@@ -761,24 +838,11 @@ class TestProtocol:
             "sub",
             ["sub"],
             {},
+            {"action": 42},
             {"action": "shout"},
-            {"action": "sub"},
-            {"action": "sub", "path": 42},
-            {"action": "unsub"},
             {"action": "send", "path": "/chat/rooms"},
-            {"action": "send", "data": "hello"},
         ],
-        ids=[
-            "text",
-            "list",
-            "no action",
-            "unknown action",
-            "sub without a path",
-            "sub with a path that is not text",
-            "unsub without a path",
-            "send without data",
-            "send without a path",
-        ],
+        ids=["text", "list", "no action", "action that is not text", "unknown action", "send without data"],
     )
     async def test_malformed_messages_are_bad_requests(self, make_app: AppFactory, payload: Any) -> None:
         dispatcher = await _dispatcher(make_app)
@@ -788,6 +852,26 @@ class TestProtocol:
 
         assert _errors(socket) == [(400, "ws.bad_request", {})]
 
+    @pytest.mark.parametrize(
+        ("payload", "code"),
+        [
+            ({"action": "sub"}, "payload.parameter.missing"),
+            ({"action": "sub", "path": 42}, "payload.parameter.wrong_type"),
+            ({"action": "unsub"}, "payload.parameter.missing"),
+            ({"action": "send", "data": "hello"}, "payload.parameter.missing"),
+        ],
+        ids=["sub without a path", "sub with a path that is not text", "unsub without a path", "send without a path"],
+    )
+    async def test_an_invalid_action_payload_names_the_field(
+        self, make_app: AppFactory, payload: dict[str, Any], code: str
+    ) -> None:
+        dispatcher = await _dispatcher(make_app)
+        socket = _Socket()
+
+        await _exchange(dispatcher, socket, payload)
+
+        assert _errors(socket) == [(400, code, {"path": "path"})]
+
     async def test_invalid_json_is_a_bad_request(self, make_app: AppFactory) -> None:
         blnt = await make_app()
         client = AsgiClient((await blnt.injector.require(AsgiApplication)).get_app())
@@ -796,6 +880,547 @@ class TestProtocol:
 
         replies = [json.loads(m["text"]) for m in sent if m["type"] == "websocket.send"]
         assert [(r["status"], r["errors"][0]["code"]) for r in replies] == [(400, "ws.bad_request")]
+
+
+class TestGateDecorators:
+    def test_with_gate_fills_the_bag_of_the_action(self) -> None:
+        calls: list[str] = []
+
+        @with_gate("send", _GateTracer, calls, tag="t")
+        def handler() -> None:
+            pass
+
+        bag = _gate_bag(handler)
+
+        assert list(bag.actions) == ["send"]
+        assert list(bag.actions["send"].added) == [wrap_type(_GateTracer)]
+        assert bag.actions["send"].added[wrap_type(_GateTracer)].args == (calls,)
+        assert bag.actions["send"].added[wrap_type(_GateTracer)].kwargs == {"tag": "t"}
+        assert bag.actions["send"].removed == []
+
+    def test_with_gate_fills_one_bag_per_action(self) -> None:
+        @with_gate(["sub", "send"], _GateBlocker)
+        def handler() -> None:
+            pass
+
+        bag = _gate_bag(handler)
+
+        assert list(bag.actions) == ["sub", "send"]
+        assert all(list(b.added) == [wrap_type(_GateBlocker)] for b in bag.actions.values())
+
+    def test_without_gate_only_removes_from_the_named_actions(self) -> None:
+        @without_gate("sub", _GateBlocker)
+        @with_gate(["sub", "send"], _GateBlocker)
+        def handler() -> None:
+            pass
+
+        bag = _gate_bag(handler)
+
+        assert bag.actions["sub"].removed == [wrap_type(_GateBlocker)]
+        assert bag.actions["send"].removed == []
+
+    def test_both_decorators_take_a_target(self) -> None:
+        def handler() -> None:
+            pass
+
+        assert with_gate(handler, "send", _GateBlocker) is handler
+        assert without_gate(handler, ["sub", "send"], _GateFailer) is handler
+        bag = _gate_bag(handler)
+        assert list(bag.actions["send"].added) == [wrap_type(_GateBlocker)]
+        assert bag.actions["sub"].removed == [wrap_type(_GateFailer)]
+        assert bag.actions["send"].removed == [wrap_type(_GateFailer)]
+
+    def test_the_decorators_return_the_target_unchanged(self) -> None:
+        def handler() -> None:
+            pass
+
+        assert with_gate("send", _GateBlocker)(handler) is handler
+        assert without_gate("send", _GateBlocker)(handler) is handler
+
+    def test_with_gate_without_a_gate_is_a_type_error(self) -> None:
+        with pytest.raises(TypeError):
+            with_gate("send")  # pyright: ignore[reportCallIssue]
+
+    def test_without_gate_with_wrong_arguments_is_a_type_error(self) -> None:
+        with pytest.raises(TypeError):
+            without_gate()  # pyright: ignore[reportCallIssue]
+
+    def test_gate_protocol_is_satisfied(self) -> None:
+        gate: ChannelGate[...] = _GateBlocker()
+
+        assert isinstance(gate, ChannelGate)
+
+
+class TestGates:
+    async def test_a_send_gate_wraps_the_channel(self, make_app: AppFactory, cache: Cache) -> None:
+        calls: list[str] = []
+
+        @topic("chat", cache=cache)
+        class Chat:
+            @with_gate("send", _GateTracer, calls)
+            @channel("rooms")
+            async def on_message(self) -> None:
+                calls.append("channel")
+
+        dispatcher = await _dispatcher(make_app)
+
+        await _exchange(dispatcher, _Socket(), _send("/chat/rooms", None))
+
+        assert calls == ["in:gate", "channel", "out:gate"]
+
+    async def test_topic_gates_wrap_channel_gates(self, make_app: AppFactory, cache: Cache) -> None:
+        calls: list[str] = []
+
+        @with_gate("send", _GateTracer, calls, "topic")
+        @topic("chat", cache=cache)
+        class Chat:
+            @with_gate("send", _GateMarker, calls)
+            @channel("rooms")
+            async def on_message(self) -> None:
+                calls.append("channel")
+
+        dispatcher = await _dispatcher(make_app)
+
+        await _exchange(dispatcher, _Socket(), _send("/chat/rooms", None))
+
+        assert calls == ["in:topic", "marker", "channel", "out:topic"]
+
+    async def test_the_upper_decorator_is_the_outer_gate(self, make_app: AppFactory, cache: Cache) -> None:
+        calls: list[str] = []
+
+        @topic("chat", cache=cache)
+        class Chat:
+            @with_gate("send", _GateMarker, calls)
+            @with_gate("send", _GateTracer, calls)
+            @channel("rooms")
+            async def on_message(self) -> None:
+                calls.append("channel")
+
+        dispatcher = await _dispatcher(make_app)
+
+        await _exchange(dispatcher, _Socket(), _send("/chat/rooms", None))
+
+        assert calls == ["marker", "in:gate", "channel", "out:gate"]
+
+    async def test_channel_options_replace_the_topic_ones(self, make_app: AppFactory, cache: Cache) -> None:
+        calls: list[str] = []
+
+        @with_gate("send", _GateTracer, calls, "topic")
+        @topic("chat", cache=cache)
+        class Chat:
+            @with_gate("send", _GateTracer, calls, "channel")
+            @channel("rooms")
+            async def on_message(self) -> None:
+                calls.append("channel")
+
+        dispatcher = await _dispatcher(make_app)
+
+        await _exchange(dispatcher, _Socket(), _send("/chat/rooms", None))
+
+        assert calls == ["in:channel", "channel", "out:channel"]
+
+    async def test_a_channel_can_remove_a_topic_gate_for_one_action(self, make_app: AppFactory, cache: Cache) -> None:
+        calls: list[str] = []
+
+        @with_gate(["sub", "send"], _GateTracer, calls)
+        @topic("chat", cache=cache)
+        class Chat:
+            @without_gate("send", _GateTracer)
+            @channel("rooms")
+            async def on_message(self) -> None:
+                calls.append("channel")
+
+        dispatcher = await _dispatcher(make_app)
+        socket = _Socket()
+
+        await _exchange(dispatcher, socket, _send("/chat/rooms", None))
+        await _exchange(dispatcher, socket, _sub("/chat/rooms"))
+
+        assert calls == ["channel", "in:gate", "out:gate"]
+        assert dispatcher.subscriptions == {"/chat/rooms": {socket}}
+
+    async def test_a_gate_only_runs_for_its_actions(self, make_app: AppFactory, cache: Cache) -> None:
+        calls: list[str] = []
+
+        @topic("chat", cache=cache)
+        class Chat:
+            @with_gate("sub", _GateTracer, calls)
+            @channel("rooms")
+            async def on_message(self) -> None:
+                calls.append("channel")
+
+        dispatcher = await _dispatcher(make_app)
+
+        await _exchange(dispatcher, _Socket(), _send("/chat/rooms", None))
+
+        assert calls == ["channel"]
+
+    async def test_a_send_gate_can_skip_the_channel(self, make_app: AppFactory, cache: Cache) -> None:
+        calls: list[str] = []
+
+        @topic("chat", cache=cache)
+        class Chat:
+            @with_gate("send", _GateBlocker)
+            @channel("rooms")
+            async def on_message(self) -> None:
+                calls.append("channel")
+
+        dispatcher = await _dispatcher(make_app)
+        socket = _Socket()
+
+        await _exchange(dispatcher, socket, _send("/chat/rooms", None))
+
+        assert calls == []
+        assert socket.sent == []
+
+    async def test_a_send_gate_error_is_sent_back(self, make_app: AppFactory, cache: Cache) -> None:
+        calls: list[str] = []
+
+        @topic("chat", cache=cache)
+        class Chat:
+            @with_gate("send", _GateFailer)
+            @channel("rooms")
+            async def on_message(self) -> None:
+                calls.append("channel")
+
+        dispatcher = await _dispatcher(make_app)
+        socket = _Socket()
+
+        await _exchange(dispatcher, socket, _send("/chat/rooms", None))
+
+        assert calls == []
+        assert _errors(socket) == [(403, "test.gate.closed", {})]
+
+    async def test_a_passing_sub_gate_subscribes(self, make_app: AppFactory, cache: Cache) -> None:
+        calls: list[str] = []
+
+        @topic("chat", cache=cache)
+        class Chat:
+            @with_gate("sub", _GateTracer, calls)
+            @channel("rooms")
+            async def on_message(self) -> None:
+                pass
+
+        dispatcher = await _dispatcher(make_app)
+        socket = _Socket()
+
+        await _exchange(dispatcher, socket, _sub("/chat/rooms"))
+
+        assert calls == ["in:gate", "out:gate"]
+        assert dispatcher.subscriptions == {"/chat/rooms": {socket}}
+
+    async def test_a_sub_gate_that_stops_does_not_subscribe(self, make_app: AppFactory, cache: Cache) -> None:
+        @topic("chat", cache=cache)
+        class Chat:
+            @with_gate("sub", _GateBlocker)
+            @channel("rooms")
+            async def on_message(self) -> None:
+                pass
+
+        dispatcher = await _dispatcher(make_app)
+        socket = _Socket()
+
+        await _exchange(dispatcher, socket, _sub("/chat/rooms"))
+
+        assert dispatcher.subscriptions == {}
+        assert socket.sent == []
+
+    async def test_a_sub_gate_error_is_sent_back(self, make_app: AppFactory, cache: Cache) -> None:
+        @topic("chat", cache=cache)
+        class Chat:
+            @with_gate("sub", _GateFailer)
+            @channel("rooms")
+            async def on_message(self) -> None:
+                pass
+
+        dispatcher = await _dispatcher(make_app)
+        socket = _Socket()
+
+        await _exchange(dispatcher, socket, _sub("/chat/rooms"))
+
+        assert dispatcher.subscriptions == {}
+        assert _errors(socket) == [(403, "test.gate.closed", {})]
+
+    async def test_every_channel_of_a_path_must_let_the_sub_through(self, make_app: AppFactory, cache: Cache) -> None:
+        @topic("chat", cache=cache)
+        class Chat:
+            @channel("rooms")
+            async def on_message(self) -> None:
+                pass
+
+        @topic("chat", cache=cache)
+        class Locked:
+            @with_gate("sub", _GateBlocker)
+            @channel("rooms")
+            async def on_message(self) -> None:
+                pass
+
+        dispatcher = await _dispatcher(make_app)
+
+        await _exchange(dispatcher, _Socket(), _sub("/chat/rooms"))
+
+        assert dispatcher.subscriptions == {}
+
+    async def test_a_gate_receives_the_action_and_the_channel(self, make_app: AppFactory, cache: Cache) -> None:
+        seen: list[tuple[str, str, dict[str, str]]] = []
+
+        @with_gate(["sub", "send"], _GateWitness, seen)
+        @topic("chat", cache=cache)
+        class Chat:
+            @channel("rooms/{room}")
+            async def on_message(self) -> None:
+                pass
+
+        dispatcher = await _dispatcher(make_app)
+        socket = _Socket()
+
+        await _exchange(dispatcher, socket, _sub("/chat/rooms/7"), _send("/chat/rooms/8", None))
+
+        assert seen == [("sub", "/chat/rooms/{room}", {"room": "7"}), ("send", "/chat/rooms/{room}", {"room": "8"})]
+
+    async def test_gate_dependencies_are_injected(self, make_app: AppFactory, cache: Cache) -> None:
+        class Counter:
+            def __init__(self) -> None:
+                self.hits = 0
+
+        class Counting:
+            def __init__(self, counter: Counter) -> None:
+                self.counter = counter
+
+            def options(self) -> None:
+                pass
+
+            async def handle(self, next: Callable[[], Awaitable[Any]]) -> Any:
+                self.counter.hits += 1
+                return await next()
+
+        @with_gate("send", Counting)
+        @topic("chat", cache=cache)
+        class Chat:
+            @channel("rooms")
+            async def on_message(self) -> None:
+                pass
+
+        services = ServiceCollection()
+        services.add_singleton(Counter)
+        blnt = await make_app(services=services)
+        dispatcher = await blnt.injector.require(ChannelDispatcher)
+
+        await _exchange(dispatcher, _Socket(), _send("/chat/rooms", None), _send("/chat/rooms", None))
+
+        assert (await blnt.injector.require(Counter)).hits == 2
+
+    async def test_unsub_and_close_gates_are_not_run(self, make_app: AppFactory, cache: Cache) -> None:
+        @with_gate(["unsub", "close"], _GateFailer)
+        @topic("chat", cache=cache)
+        class Chat:
+            @channel("rooms")
+            async def on_message(self) -> None:
+                pass
+
+        dispatcher = await _dispatcher(make_app)
+        socket = _Socket()
+
+        await _exchange(dispatcher, socket, _sub("/chat/rooms"), _unsub("/chat/rooms"))
+        await _exchange(dispatcher, socket, _sub("/chat/rooms"), {"action": "close"})
+
+        assert socket.sent == []
+        assert dispatcher.subscriptions == {}
+
+    async def test_a_gate_on_an_unknown_action_is_an_init_error(self, make_app: AppFactory, cache: Cache) -> None:
+        @topic("chat", cache=cache)
+        class Chat:
+            @with_gate("shout", _GateBlocker)
+            @channel("rooms")
+            async def on_message(self) -> None:
+                pass
+
+        with pytest.raises(InitError, match="unknown action 'shout'"):
+            await _dispatcher(make_app)
+
+
+class TestActionDecorators:
+    def test_channel_action_registers_the_handler(self, cache: Cache) -> None:
+        @channel_action("ping", cache=cache)
+        def ping() -> None:
+            pass
+
+        actions = list(cache.get(ChannelAction.KEY, hint=ChannelAction))
+
+        assert [(a.name, a.func) for a in actions] == [("ping", wrap_func(ping))]
+
+    def test_channel_action_returns_the_handler_unchanged(self, cache: Cache) -> None:
+        def ping() -> None:
+            pass
+
+        assert channel_action("ping", cache=cache)(ping) is ping
+        assert channel_action("pong", ping, cache=cache) is ping
+        assert sorted(a.name for a in cache.get(ChannelAction.KEY, hint=ChannelAction)) == ["ping", "pong"]
+
+    @pytest.mark.parametrize("args", [(), (42,)], ids=["no name", "name that is not text"])
+    def test_wrong_arguments_are_a_type_error(self, cache: Cache, args: tuple[Any, ...]) -> None:
+        with pytest.raises(TypeError):
+            channel_action(*args, cache=cache)
+
+    def test_an_action_has_no_owner(self) -> None:
+        def ping() -> None:
+            pass
+
+        assert ChannelAction("ping", wrap_func(ping)).owner is None
+
+
+class TestActions:
+    async def test_a_registered_action_is_called(self, make_app: AppFactory, cache: Cache) -> None:
+        @channel_action("ping", cache=cache)
+        async def ping(request: ActionRequest, response: WebSocketResponse) -> None:
+            await response.send(json={"action": request.action.name, "content": request.content})
+
+        dispatcher = await _dispatcher(make_app)
+        socket = _Socket()
+
+        await _exchange(dispatcher, socket, {"action": "ping", "extra": 1})
+
+        assert socket.sent == [{"action": "ping", "content": {"action": "ping", "extra": 1}}]
+
+    async def test_an_awaitable_result_is_awaited(self, make_app: AppFactory, cache: Cache) -> None:
+        calls: list[str] = []
+
+        @channel_action("ping", cache=cache)
+        def ping() -> _Later:
+            return _Later(calls)
+
+        dispatcher = await _dispatcher(make_app)
+
+        await _exchange(dispatcher, _Socket(), {"action": "ping"})
+
+        assert calls == ["awaited"]
+
+    async def test_a_handler_error_is_sent_back(self, make_app: AppFactory, cache: Cache) -> None:
+        @channel_action("ping", cache=cache)
+        def ping() -> None:
+            raise BadRequestError("Nope", "test.ping.nope")
+
+        dispatcher = await _dispatcher(make_app)
+        socket = _Socket()
+
+        await _exchange(dispatcher, socket, {"action": "ping"})
+
+        assert _errors(socket) == [(400, "test.ping.nope", {})]
+
+    async def test_the_payload_is_mapped(self, make_app: AppFactory, cache: Cache) -> None:
+        received: list[_Shout] = []
+
+        @channel_action("shout", cache=cache)
+        def shout(payload: Annotated[_Shout, ActionPayload()]) -> None:
+            received.append(payload)
+
+        dispatcher = await _dispatcher(make_app)
+
+        await _exchange(dispatcher, _Socket(), {"action": "shout", "path": "/chat", "text": "hey"})
+
+        assert received == [_Shout("/chat", "hey")]
+
+    async def test_an_invalid_payload_names_the_field(self, make_app: AppFactory, cache: Cache) -> None:
+        @channel_action("shout", cache=cache)
+        def shout(payload: Annotated[_Shout, ActionPayload()]) -> None:
+            pass
+
+        dispatcher = await _dispatcher(make_app)
+        socket = _Socket()
+
+        await _exchange(dispatcher, socket, {"action": "shout", "path": "/chat"})
+
+        assert _errors(socket) == [(400, "payload.parameter.missing", {"path": "text"})]
+
+    async def test_a_registered_action_replaces_the_builtin_one(self, make_app: AppFactory, cache: Cache) -> None:
+        calls: list[str] = []
+
+        @topic("chat", cache=cache)
+        class Chat:
+            @channel("rooms")
+            async def on_message(self) -> None:
+                pass
+
+        @channel_action("sub", cache=cache)
+        def sub() -> None:
+            calls.append("sub")
+
+        dispatcher = await _dispatcher(make_app)
+
+        await _exchange(dispatcher, _Socket(), _sub("/chat/rooms"))
+
+        assert calls == ["sub"]
+        assert dispatcher.subscriptions == {}
+
+    async def test_two_handlers_for_one_action_are_an_init_error(self, make_app: AppFactory, cache: Cache) -> None:
+        @channel_action("ping", cache=cache)
+        def first() -> None:
+            pass
+
+        @channel_action("ping", cache=cache)
+        def second() -> None:
+            pass
+
+        with pytest.raises(InitError, match="action 'ping' already has handler"):
+            await _dispatcher(make_app)
+
+    @pytest.mark.parametrize("wrap", [False, True], ids=["function", "wrapped function"])
+    async def test_add_action(self, make_app: AppFactory, wrap: bool) -> None:
+        calls: list[str] = []
+
+        def ping() -> None:
+            calls.append("ping")
+
+        dispatcher = await _dispatcher(make_app)
+
+        dispatcher.add_action("ping", wrap_func(ping) if wrap else ping)
+        await _exchange(dispatcher, _Socket(), {"action": "ping"})
+
+        assert calls == ["ping"]
+
+    async def test_find_channels_returns_the_path_params(self, make_app: AppFactory, cache: Cache) -> None:
+        @topic("chat", cache=cache)
+        class Chat:
+            @channel("rooms/{room}")
+            async def on_message(self) -> None:
+                pass
+
+        dispatcher = await _dispatcher(make_app)
+
+        channels, path_params = dispatcher.find_channels("/chat/rooms/3")
+
+        assert [c.path for c in channels] == ["/chat/rooms/{room}"]
+        assert path_params == {"room": "3"}
+
+    async def test_an_extension_action_can_run_the_gates(self, make_app: AppFactory, cache: Cache) -> None:
+        calls: list[str] = []
+
+        @topic("chat", cache=cache)
+        class Chat:
+            @with_gate("shout", _GateTracer, calls)
+            @channel("rooms")
+            async def on_message(self) -> None:
+                pass
+
+        @channel_action("shout", cache=cache)
+        async def shout(
+            payload: Annotated[_Shout, ActionPayload()],
+            request: ActionRequest,
+            dispatcher: ChannelDispatcher,
+        ) -> None:
+            async def _terminal() -> None:
+                calls.append(payload.text)
+
+            channels, _ = dispatcher.find_channels(payload.path)
+            for endpoint in channels:
+                async with dispatcher.injector.get_scoped_injector() as scoped:
+                    await dispatcher.run_gates(request.action.name, endpoint, scoped, _terminal)
+
+        dispatcher = await _dispatcher(make_app)
+
+        await _exchange(dispatcher, _Socket(), {"action": "shout", "path": "/chat/rooms", "text": "hey"})
+
+        assert calls == ["in:gate", "hey", "out:gate"]
 
 
 class TestWebSocketContext:
@@ -819,6 +1444,25 @@ class TestWebSocketContext:
         assert first.sent == [{"text": "hello"}]
         assert second.sent == [{"text": "hello"}]
         assert other.sent == []
+
+    async def test_a_failing_socket_does_not_stop_the_broadcast(self, make_app: AppFactory, cache: Cache) -> None:
+        @topic("chat", cache=cache)
+        class Chat:
+            @channel("rooms")
+            async def on_message(self, text: Annotated[str, Message()], context: WebSocketContext) -> None:
+                await context.send("/chat/rooms", text)
+
+        dispatcher = await _dispatcher(make_app)
+        sockets = [_Socket(), _BrokenSocket(), _Socket(), _BrokenSocket(), _Socket()]
+        for socket in sockets:
+            await _exchange(dispatcher, socket, _sub("/chat/rooms"))
+        sender = _Socket()
+
+        await _exchange(dispatcher, sender, _send("/chat/rooms", "hello"))
+
+        assert [socket.sent for socket in sockets if not isinstance(socket, _BrokenSocket)] == [["hello"]] * 3
+        assert sender.sent == []
+        assert len(dispatcher.subscriptions["/chat/rooms"]) == len(sockets)
 
     async def test_send_to_a_path_without_subscriber_does_nothing(self, make_app: AppFactory) -> None:
         blnt = await make_app()

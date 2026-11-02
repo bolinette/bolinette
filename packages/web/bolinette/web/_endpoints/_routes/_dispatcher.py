@@ -92,8 +92,9 @@ class RouteDispatcher(EndpointDispatcher[Route]):
             async with self.injector.get_scoped_injector() as scoped:
                 data = ResponseData()
                 self._prepare_scope(scoped, request=request, data=data, route=route)
-                mdlws = await self._collect_middlewares(route, scoped)
-                result = await self._middleware_chain(route, request, scoped, mdlws)
+                bags = self._get_bags(MiddlewareBag, route.controller, route.func)
+                mdlws = await self._resolve_middlewares(Middleware, bags, scoped)
+                result = await self._run_chain(mdlws, scoped, lambda: self._call_controller(route, scoped))
                 await writer.write_result(result, data)
         except Exception as err:
             status, content = self.create_error_payload(err)
@@ -133,23 +134,6 @@ class RouteDispatcher(EndpointDispatcher[Route]):
                 ResponseData(status=status, headers={HttpHeaders.ContentType: "application/json"}),
             )
 
-    async def _middleware_chain(
-        self,
-        route: Route,
-        request: Request,
-        scoped: AsyncInjector,
-        mdlws: list[Middleware[Any]],
-        index: int = 0,
-    ) -> Any:
-        async def _next_handle() -> Any:
-            return await self._middleware_chain(route, request, scoped, mdlws, index + 1)
-
-        if index >= len(mdlws):
-            return await self._call_controller(route, scoped)
-        mdlw = mdlws[index]
-        self.logger.debug("Calling middleware %s", mdlw.__class__.__qualname__)
-        return await scoped.call(mdlw.handle, positional_args=[_next_handle])
-
     async def _call_controller(self, route: Route, scoped: AsyncInjector) -> Any:
         ctrl = await scoped.require(route.controller)
         self.logger.debug("Calling controller route %s(...)", route.func)
@@ -164,25 +148,6 @@ class RouteDispatcher(EndpointDispatcher[Route]):
         resp_data.set_content_type("text/plain")
         resp_data.set_status(HTTPStatus.METHOD_NOT_ALLOWED)
         return HTTPStatus.METHOD_NOT_ALLOWED.phrase
-
-    @staticmethod
-    async def _collect_middlewares(route: Route, scoped: AsyncInjector) -> list[Middleware[Any]]:
-        bags: list[MiddlewareBag] = []
-        if meta.has(route.controller.inner_type, MiddlewareBag.KEY):
-            ctrl_bag: MiddlewareBag = meta.get(route.controller.inner_type, MiddlewareBag.KEY)
-            bags.append(ctrl_bag)
-        if meta.has(route.func.func, MiddlewareBag.KEY):
-            route_bag: MiddlewareBag = meta.get(route.func.func, MiddlewareBag.KEY)
-            bags.append(route_bag)
-        mdlws: dict[TWrap[Any], Middleware[Any]] = {}
-        for bag in bags:
-            for t, mdlw_meta in reversed(bag.added.items()):
-                mdlw: Middleware[Any] = await scoped.require(t)
-                mdlw.options(*mdlw_meta.args, **mdlw_meta.kwargs)
-                mdlws[t] = mdlw
-            for t in bag.removed:
-                mdlws.pop(t, None)
-        return list(mdlws.values())
 
     @staticmethod
     def _prepare_scope(

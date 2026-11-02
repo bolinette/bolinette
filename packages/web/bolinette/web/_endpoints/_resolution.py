@@ -1,5 +1,5 @@
 from http import HTTPStatus
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 from mirino import ExpressionTree
 from muotti import FieldSpec, Mapper, is_value_type
@@ -10,10 +10,9 @@ from muotti.errors import (
     SourceNotFoundError,
     ValidationError,
 )
-from peritype import TWrap, wrap_type
+from peritype import FWrap, TWrap, wrap_type
 from soupape.extension import CallerContext, ResolutionContext
 
-from bolinette.web._endpoints._objects import Channel, Route
 from bolinette.web.exceptions import (
     BadRequestError,
     GroupedWebError,
@@ -22,6 +21,14 @@ from bolinette.web.exceptions import (
     WebError,
     WrongParameterTypeError,
 )
+
+
+class PayloadTarget(Protocol):
+    @property
+    def owner(self) -> TWrap[Any] | None: ...
+
+    @property
+    def func(self) -> FWrap[..., Any]: ...
 
 
 def caller_context(context: ResolutionContext, marker: str) -> CallerContext:
@@ -55,7 +62,7 @@ def convert_value(mapper: Mapper, value: Any, required: TWrap[Any], name: str) -
     )
 
 
-def map_payload(mapper: Mapper, body: Any, required: TWrap[Any], endpoint: Route | Channel) -> Any:
+def map_payload(mapper: Mapper, body: Any, required: TWrap[Any], endpoint: PayloadTarget) -> Any:
     value_payload = is_value_type(required)
     match body:
         case dict():
@@ -73,7 +80,7 @@ def map_payload(mapper: Mapper, body: Any, required: TWrap[Any], endpoint: Route
         raise build_payload_error(err, required, endpoint) from err
 
 
-def missing_payload(endpoint: Route | Channel) -> BadRequestError:
+def missing_payload(endpoint: PayloadTarget) -> BadRequestError:
     return BadRequestError(
         "Payload expected but none provided",
         "payload.expected",
@@ -82,7 +89,7 @@ def missing_payload(endpoint: Route | Channel) -> BadRequestError:
     )
 
 
-def build_payload_error(err: ValidationError, required: TWrap[Any], endpoint: Route | Channel) -> GroupedWebError:
+def build_payload_error(err: ValidationError, required: TWrap[Any], endpoint: PayloadTarget) -> GroupedWebError:
     return GroupedWebError(
         [transform_error(e, required, endpoint) for e in err.errors],
         HTTPStatus.BAD_REQUEST,
@@ -91,7 +98,7 @@ def build_payload_error(err: ValidationError, required: TWrap[Any], endpoint: Ro
     )
 
 
-def invalid_payload(required: TWrap[Any], endpoint: Route | Channel) -> BadRequestError:
+def invalid_payload(required: TWrap[Any], endpoint: PayloadTarget) -> BadRequestError:
     return BadRequestError(
         f"Payload could not be mapped to {required}",
         "payload.invalid",
@@ -101,7 +108,7 @@ def invalid_payload(required: TWrap[Any], endpoint: Route | Channel) -> BadReque
     )
 
 
-def transform_error(err: MappingError, required: TWrap[Any], endpoint: Route | Channel) -> WebError:
+def transform_error(err: MappingError, required: TWrap[Any], endpoint: PayloadTarget) -> WebError:
     if err.dest is None:
         return invalid_payload(required, endpoint)
     match err:

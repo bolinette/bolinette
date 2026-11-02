@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
 from http import HTTPStatus
-from typing import Any
+from typing import Any, ClassVar, Protocol
 
 from escondite import Cache
 from muotti import Mapper
@@ -121,3 +121,72 @@ class EndpointDispatcher[E: Endpoint](ABC):
         if not endpoint_path.startswith("/"):
             endpoint_path = f"/{endpoint_path}"
         return endpoint_path
+
+    @staticmethod
+    def _get_bags[B: KeyedBag](bag_t: type[B], class_tw: TWrap[Any], endpoint_fw: FWrap[..., Any]) -> list[B]:
+        bags: list[B] = []
+        for obj in (class_tw.inner_type, endpoint_fw.func):
+            if meta.has(obj, bag_t.KEY):
+                bag: B = meta.get(obj, bag_t.KEY)
+                bags.append(bag)
+        return bags
+
+    @staticmethod
+    async def _resolve_middlewares[M: GenericMiddleware, MM: GenericMiddlewareMeta](
+        mdlw_t: type[M],
+        bags: "Iterable[GenericMiddlewareBag[MM]]",
+        scoped: AsyncInjector,
+    ) -> list[M]:
+        metas: dict[TWrap[Any], MM] = {}
+        for bag in bags:
+            metas.update(reversed(bag.added.items()))
+            for t in bag.removed:
+                metas.pop(t, None)
+        mdlws: list[M] = []
+        for t, mdlw_meta in metas.items():
+            mdlw: M = await scoped.require(t)
+            mdlw.options(*mdlw_meta.args, **mdlw_meta.kwargs)
+            mdlws.append(mdlw)
+        return mdlws
+
+    async def _run_chain(
+        self,
+        mdlws: "Sequence[GenericMiddleware]",
+        scoped: AsyncInjector,
+        terminal: Callable[[], Awaitable[Any]],
+        index: int = 0,
+    ) -> Any:
+        async def _next_handle() -> Any:
+            return await self._run_chain(mdlws, scoped, terminal, index + 1)
+
+        if index >= len(mdlws):
+            return await terminal()
+        mdlw = mdlws[index]
+        self.logger.debug("Calling middleware %s", mdlw.__class__.__qualname__)
+        return await scoped.call(mdlw.handle, positional_args=[_next_handle])
+
+
+class GenericMiddleware(Protocol):
+    def options(self, *args: Any, **kwargs: Any) -> None: ...
+
+    async def handle(self, next: Callable[[], Awaitable[Any]]) -> Any: ...
+
+
+class GenericMiddlewareMeta(Protocol):
+    @property
+    def args(self) -> tuple[Any, ...]: ...
+
+    @property
+    def kwargs(self) -> dict[str, Any]: ...
+
+
+class KeyedBag(Protocol):
+    KEY: ClassVar[str]
+
+
+class GenericMiddlewareBag[MM: GenericMiddlewareMeta](Protocol):
+    @property
+    def added(self) -> dict[TWrap[Any], MM]: ...
+
+    @property
+    def removed(self) -> Collection[TWrap[Any]]: ...

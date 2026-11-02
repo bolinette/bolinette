@@ -12,6 +12,8 @@ from bolinette.web._asgi import AsgiApplication
 from bolinette.web._commands import new_encryption_key, new_rsa_key
 from bolinette.web._config import BlntAuthOptions
 from bolinette.web._endpoints._channels import ChannelDispatcher, WebSocketContext, WebSocketTopicMeta
+from bolinette.web._endpoints._channels._gate import ChannelGateBag
+from bolinette.web._endpoints._dispatcher import KeyedBag
 from bolinette.web._endpoints._routes import ControllerMeta, RouteDispatcher
 from bolinette.web._endpoints._routes._middleware import MiddlewareBag
 from bolinette.web._scaffold import create_controllers_package, create_server_file
@@ -33,17 +35,17 @@ def _options_resolver(options: BlntAuthOptions) -> Callable[[], BlntAuthOptions]
     return _resolve
 
 
-def _iter_bags(ctrl_cls: type[Any]) -> "Sequence[MiddlewareBag]":
-    bags: list[MiddlewareBag] = []
-    if meta.has(ctrl_cls, MiddlewareBag.KEY):
-        ctrl_bag: MiddlewareBag = meta.get(ctrl_cls, MiddlewareBag.KEY)
-        bags.append(ctrl_bag)
-    for attribute in get_cls_attrs(ctrl_cls).values():
+def _iter_bags[B: KeyedBag](cls: type[Any], bag_t: type[B]) -> Sequence[B]:
+    bags: list[B] = []
+    if meta.has(cls, bag_t.KEY):
+        cls_bag: B = meta.get(cls, bag_t.KEY)
+        bags.append(cls_bag)
+    for attribute in get_cls_attrs(cls).values():
         if not callable(attribute):
             continue
-        if meta.has(attribute, MiddlewareBag.KEY):
-            route_bag: MiddlewareBag = meta.get(attribute, MiddlewareBag.KEY)
-            bags.append(route_bag)
+        if meta.has(attribute, bag_t.KEY):
+            attr_bag: B = meta.get(attribute, bag_t.KEY)
+            bags.append(attr_bag)
     return bags
 
 
@@ -94,7 +96,7 @@ class WebExtension(Extension):
                 continue
             registered.add(ctrl_cls)
             services.add_scoped(ctrl_cls)
-            for bag in _iter_bags(ctrl_cls):
+            for bag in _iter_bags(ctrl_cls, MiddlewareBag):
                 for mdlw_type in (*bag.added, *bag.removed):
                     mdlw_cls: type[Any] = mdlw_type.origin
                     if mdlw_cls in registered:
@@ -106,3 +108,11 @@ class WebExtension(Extension):
             if topic_cls not in registered:
                 registered.add(topic_cls)
                 services.add_scoped(topic_cls)
+            for bag in _iter_bags(topic_cls, ChannelGateBag):
+                for action_bag in bag.actions.values():
+                    for gate_type in (*action_bag.added, *action_bag.removed):
+                        gate_cls: type[Any] = gate_type.origin
+                        if gate_cls in registered:
+                            continue
+                        registered.add(gate_cls)
+                        services.add_scoped(gate_cls)

@@ -1,28 +1,17 @@
-from typing import Any, Literal, TypedDict
+from dataclasses import dataclass
+from typing import Any, Literal
 
 type SocketContent = int | float | bool | str | list[SocketContent] | dict[str, SocketContent]
 
+type BuiltinChannelAction = Literal["sub", "unsub", "send", "close"]
 
-class ChannelSubscribeRequest(TypedDict):
-    action: Literal["sub"]
+
+@dataclass(slots=True, frozen=True)
+class PathActionPayload:
     path: str
 
 
-class ChannelUnsubscribeRequest(TypedDict):
-    action: Literal["unsub"]
+@dataclass(slots=True, frozen=True)
+class SendActionPayload:
     path: str
-
-
-class ChannelSendRequest[D: SocketContent](TypedDict):
-    action: Literal["send"]
-    path: str
-    data: D
-
-
-class ChannelCloseRequest(TypedDict):
-    action: Literal["close"]
-
-
-type ChannelRequest = (
-    ChannelSubscribeRequest | ChannelUnsubscribeRequest | ChannelSendRequest[Any] | ChannelCloseRequest
-)
+    data: Any | None

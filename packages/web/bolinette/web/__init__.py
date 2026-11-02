@@ -22,6 +22,11 @@ from bolinette.web._endpoints._routes import (
 )
 from bolinette.web._endpoints import HttpMethod as HttpMethod, dispatch_error_handler as dispatch_error_handler
 from bolinette.web._endpoints._channels import (
+    ActionPayload as ActionPayload,
+    ActionRequest as ActionRequest,
+    ChannelAction as ChannelAction,
+    ChannelGate as ChannelGate,
+    channel_action as channel_action,
     Message as Message,
     SocketContent as SocketContent,
     WebSocketContext as WebSocketContext,
@@ -30,6 +35,8 @@ from bolinette.web._endpoints._channels import (
     WebSocketTopic as WebSocketTopic,
     channel as channel,
     topic as topic,
+    with_gate as with_gate,
+    without_gate as without_gate,
 )
 from bolinette.web._endpoints._routes import (
     delete as delete,
