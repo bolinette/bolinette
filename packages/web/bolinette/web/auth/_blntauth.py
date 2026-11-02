@@ -4,7 +4,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, cast, overload
 
 import pydantic
 from escondite import Cache
@@ -78,15 +78,26 @@ class BlntAuthUserTransformerMeta:
     KEY = "__blnt_web_auth_transformer__"
 
 
+@overload
 def blnt_auth_user_transformer[TransT: BlntAuthUserTransformer[Any, Any, Any]](
-    *,
-    cache: Cache | None = None,
-) -> Callable[[type[TransT]], type[TransT]]:
-    def decorator(cls: type[TransT]) -> type[TransT]:
+    cls: type[TransT], /, *, cache: Cache | None = None
+) -> type[TransT]: ...
+@overload
+def blnt_auth_user_transformer[TransT: BlntAuthUserTransformer[Any, Any, Any]](
+    *, cache: Cache | None = None
+) -> Callable[[type[TransT]], type[TransT]]: ...
+def blnt_auth_user_transformer(*args: Any, cache: Cache | None = None) -> Any:
+    def decorator(cls: Any) -> Any:
         Cache.with_fallback(cache).add(BlntAuthUserTransformerMeta.KEY, cls)
         return cls
 
-    return decorator
+    match args:
+        case ():
+            return decorator
+        case (cls,):
+            return decorator(cls)
+        case _:
+            raise TypeError(args)
 
 
 @dataclass(frozen=True, slots=True)

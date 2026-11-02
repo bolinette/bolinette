@@ -117,7 +117,7 @@ class TestAuthProviders:
         assert raised.value.error_code == "auth.token.unverified"
 
     async def test_a_cached_provider_is_used(self, make_app: AppFactory, cache: Cache) -> None:
-        auth_provider(cache=cache)(_Provider)
+        auth_provider(_Provider, cache=cache)
         blnt = await make_app()
         providers = await blnt.injector.require(AuthProviders)
 
@@ -125,7 +125,7 @@ class TestAuthProviders:
         assert list(await providers.get_providers()) == ["custom"]
 
     async def test_an_unsupported_token_falls_through(self, make_app: AppFactory, cache: Cache) -> None:
-        auth_provider(cache=cache)(_Provider)
+        auth_provider(_Provider, cache=cache)
         blnt = await make_app()
         providers = await blnt.injector.require(AuthProviders)
 
@@ -177,7 +177,7 @@ class TestAuthenticatedMiddleware:
 
     async def test_the_user_info_reaches_the_route(self, make_app: AppFactory, cache: Cache) -> None:
         _me_controller(cache)
-        auth_provider(cache=cache)(_UserProvider)
+        auth_provider(_UserProvider, cache=cache)
         blnt = await make_app()
         client = AsgiClient((await blnt.injector.require(AsgiApplication)).get_app())
 

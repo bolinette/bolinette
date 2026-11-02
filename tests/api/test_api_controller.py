@@ -33,7 +33,7 @@ class ItemService(Service[Item]):
 
 
 def _controller(cache: Cache) -> type[Any]:
-    declarative_base("default", cache=cache)(Base)
+    declarative_base(Base, "default", cache=cache)
 
     @controller("items", cache=cache)
     class ItemController(ApiController[Item]):
@@ -74,7 +74,7 @@ class TestInjectedMembers:
 
     async def test_a_custom_service_is_injected(self, make_app: AppFactory, cache: Cache) -> None:
         ctrl_cls = _controller(cache)
-        service(cache=cache)(ItemService)
+        service(ItemService, cache=cache)
         blnt = await make_app()
 
         assert isinstance((await _require(blnt, ctrl_cls)).service, ItemService)

@@ -56,9 +56,19 @@ class ServiceMeta:
     KEY: ClassVar[str] = "__blnt_data_service_meta__"
 
 
-def service[ServiceT: Service[Any]](*, cache: Cache | None = None) -> Callable[[type[ServiceT]], type[ServiceT]]:
-    def decorator(cls: type[ServiceT]) -> type[ServiceT]:
+@overload
+def service[ServiceT: Service[Any]](cls: type[ServiceT], /, *, cache: Cache | None = None) -> type[ServiceT]: ...
+@overload
+def service[ServiceT: Service[Any]](*, cache: Cache | None = None) -> Callable[[type[ServiceT]], type[ServiceT]]: ...
+def service(*args: Any, cache: Cache | None = None) -> Any:
+    def decorator(cls: Any) -> Any:
         Cache.with_fallback(cache).add(ServiceMeta.KEY, wrap_type(cls))
         return cls
 
-    return decorator
+    match args:
+        case ():
+            return decorator
+        case (cls,):
+            return decorator(cls)
+        case _:
+            raise TypeError(args)

@@ -35,7 +35,7 @@ class TestRegistration:
 
     async def test_services_are_registered(self, make_app: AppFactory, cache: Cache) -> None:
         """Managers, the transaction and the entity repositories and services are injectable."""
-        declarative_base("default", cache=cache)(Base)
+        declarative_base(Base, "default", cache=cache)
         services = ServiceCollection()
 
         await make_app(services=services)
@@ -60,7 +60,7 @@ class TestRegistration:
 
     async def test_startup_creates_tables_for_memory_databases(self, make_app: AppFactory, cache: Cache) -> None:
         """Tables of in-memory databases are created on startup, so entities can be stored right away."""
-        declarative_base("default", cache=cache)(Base)
+        declarative_base(Base, "default", cache=cache)
         blnt = await make_app()
 
         async with blnt.injector.get_scoped_injector() as scope:
@@ -74,7 +74,7 @@ class TestRegistration:
         self, make_app: AppFactory, cache: Cache, env_folder: Path, tmp_cwd: Path
     ) -> None:
         """`db init` creates the tables of every configured database, here a file-based SQLite one."""
-        declarative_base("default", cache=cache)(Base)
+        declarative_base(Base, "default", cache=cache)
         (env_folder / "env.toml").write_text(
             f'[[data.databases]]\nname = "default"\nurl = "sqlite:///{tmp_cwd}/db.sqlite"\n'
         )
@@ -112,7 +112,7 @@ class TestScaffolding:
 class TestFailures:
     async def test_missing_connection_for_base(self, make_app: AppFactory, cache: Cache) -> None:
         """A declarative base bound to an unknown connection fails when the entities are first needed."""
-        declarative_base("other", cache=cache)(Base)
+        declarative_base(Base, "other", cache=cache)
         blnt = await make_app()
 
         with pytest.raises(Exception, match="No 'other' database connection"):

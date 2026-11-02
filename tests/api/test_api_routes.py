@@ -62,7 +62,7 @@ class PairResponse(BaseModel):
 
 
 def _items(cache: Cache) -> type[Any]:
-    declarative_base("default", cache=cache)(Base)
+    declarative_base(Base, "default", cache=cache)
 
     @controller("items", cache=cache)
     class ItemController(ApiController[Item]):
@@ -88,7 +88,7 @@ def _items(cache: Cache) -> type[Any]:
 
 
 def _pairs(cache: Cache) -> type[Any]:
-    declarative_base("default", cache=cache)(Base)
+    declarative_base(Base, "default", cache=cache)
 
     @controller("pairs", cache=cache)
     class PairController(ApiController[Pair]):
@@ -372,7 +372,7 @@ class TestCompositeKeyRoutes:
 
 class TestHandWrittenRoutes:
     async def test_they_live_next_to_the_generated_ones(self, make_client: ClientFactory, cache: Cache) -> None:
-        declarative_base("default", cache=cache)(Base)
+        declarative_base(Base, "default", cache=cache)
 
         @controller("items", cache=cache)
         class ItemController(ApiController[Item]):
@@ -395,7 +395,7 @@ class TestMiddlewares:
         self, make_client: ClientFactory, cache: Cache
     ) -> None:
         CALLS.clear()
-        declarative_base("default", cache=cache)(Base)
+        declarative_base(Base, "default", cache=cache)
 
         @controller("items", cache=cache)
         @with_middleware(Tracer)
@@ -409,7 +409,7 @@ class TestMiddlewares:
         assert CALLS == ["in", "out"]
 
     async def test_the_middleware_bag_of_a_stub_is_kept(self, make_client: ClientFactory, cache: Cache) -> None:
-        declarative_base("default", cache=cache)(Base)
+        declarative_base(Base, "default", cache=cache)
 
         @controller("items", cache=cache)
         class ItemController(ApiController[Item]):
@@ -423,7 +423,7 @@ class TestMiddlewares:
 
     async def test_a_stub_middleware_runs(self, make_client: ClientFactory, cache: Cache) -> None:
         CALLS.clear()
-        declarative_base("default", cache=cache)(Base)
+        declarative_base(Base, "default", cache=cache)
 
         @controller("items", cache=cache)
         class ItemController(ApiController[Item]):

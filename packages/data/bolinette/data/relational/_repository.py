@@ -76,9 +76,19 @@ class RepositoryMeta:
     KEY: ClassVar[str] = "__blnt_data_repo_meta__"
 
 
-def repository[RepoT: Repository[Any]](*, cache: Cache | None = None) -> Callable[[type[RepoT]], type[RepoT]]:
-    def decorator(cls: type[RepoT]) -> type[RepoT]:
+@overload
+def repository[RepoT: Repository[Any]](cls: type[RepoT], /, *, cache: Cache | None = None) -> type[RepoT]: ...
+@overload
+def repository[RepoT: Repository[Any]](*, cache: Cache | None = None) -> Callable[[type[RepoT]], type[RepoT]]: ...
+def repository(*args: Any, cache: Cache | None = None) -> Any:
+    def decorator(cls: Any) -> Any:
         Cache.with_fallback(cache).add(RepositoryMeta.KEY, wrap_type(cls))
         return cls
 
-    return decorator
+    match args:
+        case ():
+            return decorator
+        case (cls,):
+            return decorator(cls)
+        case _:
+            raise TypeError(args)

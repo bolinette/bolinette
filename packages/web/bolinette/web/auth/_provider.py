@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from typing import Any, ClassVar, Protocol
+from typing import Any, ClassVar, Protocol, overload
 
 from escondite import Cache
 from soupape import AsyncInjector
@@ -20,12 +20,22 @@ class AuthProviderMeta:
     KEY: ClassVar[str] = "__blnt_web_auth_provider__"
 
 
-def auth_provider[T: AuthProvider](*, cache: Cache | None = None) -> Callable[[type[T]], type[T]]:
-    def decorator(cls: type[T]) -> type[T]:
+@overload
+def auth_provider[T: AuthProvider](cls: type[T], /, *, cache: Cache | None = None) -> type[T]: ...
+@overload
+def auth_provider[T: AuthProvider](*, cache: Cache | None = None) -> Callable[[type[T]], type[T]]: ...
+def auth_provider(*args: Any, cache: Cache | None = None) -> Any:
+    def decorator(cls: Any) -> Any:
         Cache.with_fallback(cache).add(AuthProviderMeta.KEY, cls)
         return cls
 
-    return decorator
+    match args:
+        case ():
+            return decorator
+        case (cls,):
+            return decorator(cls)
+        case _:
+            raise TypeError(args)
 
 
 class AuthProviders:

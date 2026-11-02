@@ -144,9 +144,9 @@ class OrphanRepository(Repository[Orphan]):
 
 
 def _register(cache: Cache) -> None:
-    declarative_base("default", cache=cache)(Base)
-    repository(cache=cache)(UserRepository)
-    service(cache=cache)(UserService)
+    declarative_base(Base, "default", cache=cache)
+    repository(UserRepository, cache=cache)
+    service(UserService, cache=cache)
 
 
 class TestEntityManager:
@@ -213,8 +213,8 @@ class TestEntityManager:
 
     async def test_connection_must_be_relational(self, make_app: AppFactory, cache: Cache, env_folder: Path) -> None:
         """A base bound to a connection whose system is not a relational database is rejected."""
-        declarative_base("default", cache=cache)(Base)
-        database_system(cache=cache)(NotRelationalSystem)
+        declarative_base(Base, "default", cache=cache)
+        database_system(NotRelationalSystem, cache=cache)
         (env_folder / "env.toml").write_text('[[data.databases]]\nname = "default"\nurl = "flat://x"\n')
         blnt = await make_app()
 
@@ -227,8 +227,8 @@ class TestEntityManager:
     ) -> None:
         """Disposing a started application disposes every engine."""
         SpyDatabase.disposed.clear()
-        declarative_base("default", cache=cache)(Base)
-        database_system(cache=cache)(SpySystem)
+        declarative_base(Base, "default", cache=cache)
+        database_system(SpySystem, cache=cache)
         (env_folder / "env.toml").write_text('[[data.databases]]\nname = "default"\nurl = "spy://x"\n')
         blnt = await make_app()
 
@@ -243,7 +243,7 @@ class TestEntityManager:
     async def test_single_repository_per_entity(self, make_app: AppFactory, cache: Cache) -> None:
         """Two repositories registered for the same entity are rejected, naming both classes."""
         _register(cache)
-        repository(cache=cache)(OtherUserRepository)
+        repository(OtherUserRepository, cache=cache)
 
         with pytest.raises(InitError, match=r"already has repository \w+, only one") as info:
             await make_app()
@@ -253,7 +253,7 @@ class TestEntityManager:
     async def test_single_service_per_entity(self, make_app: AppFactory, cache: Cache) -> None:
         """Two services registered for the same entity are rejected, naming both classes."""
         _register(cache)
-        service(cache=cache)(OtherUserService)
+        service(OtherUserService, cache=cache)
 
         with pytest.raises(InitError, match=r"already has service \w+, only one") as info:
             await make_app()
@@ -261,9 +261,9 @@ class TestEntityManager:
         assert "OtherUserService" in str(info.value)
 
     async def test_repository_and_service_can_be_indirect_subclasses(self, make_app: AppFactory, cache: Cache) -> None:
-        declarative_base("default", cache=cache)(Base)
-        repository(cache=cache)(DerivedUserRepository)
-        service(cache=cache)(DerivedUserService)
+        declarative_base(Base, "default", cache=cache)
+        repository(DerivedUserRepository, cache=cache)
+        service(DerivedUserService, cache=cache)
         blnt = await make_app()
 
         async with blnt.injector.get_scoped_injector() as scope:
@@ -277,16 +277,16 @@ class TestEntityManager:
 
     async def test_repository_must_inherit_generic(self, make_app: AppFactory, cache: Cache) -> None:
         """A class registered as repository must inherit from `Repository[Entity]`."""
-        declarative_base("default", cache=cache)(Base)
-        repository(cache=cache)(NotARepository)  # pyright: ignore[reportArgumentType]
+        declarative_base(Base, "default", cache=cache)
+        repository(NotARepository, cache=cache)  # pyright: ignore[reportArgumentType]
 
         with pytest.raises(InitError, match="must inherit from Repository"):
             await make_app()
 
     async def test_repository_entity_must_be_registered(self, make_app: AppFactory, cache: Cache) -> None:
         """A repository for an entity of an unregistered base is rejected."""
-        declarative_base("default", cache=cache)(Base)
-        repository(cache=cache)(OrphanRepository)
+        declarative_base(Base, "default", cache=cache)
+        repository(OrphanRepository, cache=cache)
 
         with pytest.raises(InitError, match="is not a registered entity type"):
             await make_app()

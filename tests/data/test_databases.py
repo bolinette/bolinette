@@ -123,7 +123,7 @@ class TestDatabaseManager:
 
     async def test_missing_driver_package(self, make_app: AppFactory, cache: Cache, env_folder: Path) -> None:
         """A configured connection whose driver package is not installed is reported."""
-        database_system(cache=cache)(FakeSystem)
+        database_system(FakeSystem, cache=cache)
         (env_folder / "env.toml").write_text('[[data.databases]]\nname = "main"\nurl = "fake://x"\n')
 
         with pytest.raises(DatabaseError, match="Python package 'nope_driver_package' was not found"):
@@ -131,7 +131,7 @@ class TestDatabaseManager:
 
     async def test_unused_driver_is_not_imported(self, make_app: AppFactory, cache: Cache) -> None:
         """A system whose driver is missing is harmless as long as no connection uses it."""
-        database_system(cache=cache)(FakeSystem)
+        database_system(FakeSystem, cache=cache)
 
         manager = await self._manager(make_app, cache)
 

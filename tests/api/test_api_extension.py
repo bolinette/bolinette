@@ -51,7 +51,7 @@ class TestExtension:
         assert [type(ext) for ext in blnt.extensions] == [CoreExtension, WebExtension, DataExtension, ApiExtension]
 
     async def test_the_controller_is_a_scoped_service(self, make_app: AppFactory, cache: Cache) -> None:
-        declarative_base("default", cache=cache)(Base)
+        declarative_base(Base, "default", cache=cache)
 
         @controller("items", cache=cache)
         class ItemController(ApiController[Item]):
@@ -66,7 +66,7 @@ class TestExtension:
 
 class TestAutorouteBuilding:
     async def test_the_stubs_become_routes(self, make_app: AppFactory, cache: Cache) -> None:
-        declarative_base("default", cache=cache)(Base)
+        declarative_base(Base, "default", cache=cache)
 
         @controller("items", cache=cache)
         class ItemController(ApiController[Item]):
@@ -78,7 +78,7 @@ class TestAutorouteBuilding:
         assert meta.has(ItemController.get_all, EndpointBucket.KEY)
 
     async def test_a_controller_without_stubs_is_untouched(self, make_client: ClientFactory, cache: Cache) -> None:
-        declarative_base("default", cache=cache)(Base)
+        declarative_base(Base, "default", cache=cache)
 
         @controller("ping", cache=cache)
         class PingController(Controller):
@@ -96,7 +96,7 @@ class TestAutorouteBuilding:
         assert [type(ext) for ext in blnt.extensions][-1] is ApiExtension
 
     async def test_a_stub_outside_an_api_controller_is_rejected(self, make_app: AppFactory, cache: Cache) -> None:
-        declarative_base("default", cache=cache)(Base)
+        declarative_base(Base, "default", cache=cache)
 
         @controller("items", cache=cache)
         class ItemController(Controller):
@@ -107,7 +107,7 @@ class TestAutorouteBuilding:
             await make_app()
 
     async def test_an_entity_outside_the_registered_bases_is_rejected(self, make_app: AppFactory, cache: Cache) -> None:
-        declarative_base("default", cache=cache)(Base)
+        declarative_base(Base, "default", cache=cache)
 
         @controller("orphans", cache=cache)
         class OrphanController(ApiController[Orphan]):

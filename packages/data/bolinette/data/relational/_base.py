@@ -1,6 +1,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import Any, ClassVar, overload
 
 from escondite import Cache
 from sqlalchemy.orm import DeclarativeBase
@@ -24,10 +24,26 @@ def get_declarative_bases(cache: Cache, name: str) -> list[type[DeclarativeBase]
     return bases
 
 
-def declarative_base[T: DeclarativeBase](name: str, *, cache: Cache | None = None) -> Callable[[type[T]], type[T]]:
-    def decorator(cls: type[T]) -> type[T]:
+@overload
+def declarative_base[T: DeclarativeBase](cls: type[T], name: str, /, *, cache: Cache | None = None) -> type[T]: ...
+@overload
+def declarative_base[T: DeclarativeBase](
+    name: str, /, *, cache: Cache | None = None
+) -> Callable[[type[T]], type[T]]: ...
+def declarative_base(*args: Any, cache: Cache | None = None) -> Any:
+    match args:
+        case (cls, str() as name):
+            pass
+        case (str() as name,):
+            cls = None
+        case _:
+            raise TypeError(args)
+
+    def decorator(cls: type[Any]) -> type[Any]:
         meta.set(cls, DeclarativeMeta.KEY, DeclarativeMeta(name))
         Cache.with_fallback(cache).add(DeclarativeMeta.KEY, cls)
         return cls
 
+    if cls is not None:
+        return decorator(cls)
     return decorator

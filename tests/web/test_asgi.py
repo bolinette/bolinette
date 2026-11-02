@@ -231,8 +231,8 @@ class TestAsgiSocketMessages:
 class TestLifespan:
     async def test_startup_and_shutdown(self, make_app: AppFactory, cache: Cache) -> None:
         events: list[str] = []
-        on_event(WEB_SERVER_STARTUP_COMPLETE_EVENT, cache=cache)(_recorder(events, "startup"))
-        on_event(BLNT_STOPPED_EVENT, cache=cache)(_recorder(events, "stopped"))
+        on_event(_recorder(events, "startup"), WEB_SERVER_STARTUP_COMPLETE_EVENT, cache=cache)
+        on_event(_recorder(events, "stopped"), BLNT_STOPPED_EVENT, cache=cache)
 
         blnt = await make_app(start=False)
         client = AsgiClient((await blnt.injector.require(AsgiApplication)).get_app())
@@ -282,7 +282,7 @@ def _recorder(sink: list[str], label: str) -> Any:
 class TestHttpScope:
     async def test_the_initialized_event_fires_once(self, make_app: AppFactory, cache: Cache) -> None:
         events: list[str] = []
-        on_event(WEB_HTTP_INITIALIZED_EVENT, cache=cache)(_recorder(events, "http"))
+        on_event(_recorder(events, "http"), WEB_HTTP_INITIALIZED_EVENT, cache=cache)
 
         blnt = await make_app()
         client = AsgiClient((await blnt.injector.require(AsgiApplication)).get_app())
@@ -339,7 +339,7 @@ class TestHttpScope:
 class TestWebSocketScope:
     async def test_the_initialized_event_fires_once(self, make_app: AppFactory, cache: Cache) -> None:
         events: list[str] = []
-        on_event(WEB_WS_INITIALIZED_EVENT, cache=cache)(_recorder(events, "ws"))
+        on_event(_recorder(events, "ws"), WEB_WS_INITIALIZED_EVENT, cache=cache)
 
         blnt = await make_app()
         client = AsgiClient((await blnt.injector.require(AsgiApplication)).get_app())

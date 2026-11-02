@@ -2,7 +2,7 @@ import importlib
 import inspect
 import re
 from collections.abc import Callable
-from typing import Any, ClassVar, Protocol
+from typing import Any, ClassVar, Protocol, overload
 
 from escondite import Cache
 from soupape import post_init
@@ -39,12 +39,24 @@ class DatabaseSystem(Protocol):
     def create(self, name: str, url: str, echo: bool) -> Database: ...
 
 
-def database_system[SystemT: DatabaseSystem](*, cache: Cache | None = None) -> Callable[[type[SystemT]], type[SystemT]]:
-    def decorator(cls: type[SystemT]) -> type[SystemT]:
+@overload
+def database_system[SystemT: DatabaseSystem](cls: type[SystemT], /, *, cache: Cache | None = None) -> type[SystemT]: ...
+@overload
+def database_system[SystemT: DatabaseSystem](
+    *, cache: Cache | None = None
+) -> Callable[[type[SystemT]], type[SystemT]]: ...
+def database_system(*args: Any, cache: Cache | None = None) -> Any:
+    def decorator(cls: Any) -> Any:
         Cache.with_fallback(cache).add(DatabaseManager.SYSTEM_CACHE_KEY, cls)
         return cls
 
-    return decorator
+    match args:
+        case ():
+            return decorator
+        case (cls,):
+            return decorator(cls)
+        case _:
+            raise TypeError(args)
 
 
 class DatabaseManager:
