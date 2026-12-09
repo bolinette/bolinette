@@ -10,7 +10,7 @@ requires-python = ">=3.13"
 dependencies = ["bolinette==0.20.0"]
 
 [project.optional-dependencies]
-auth = ["pyjwt[crypto]>=2.10"]
+auth = ["pyjwt[crypto]>=2.15.1"]
 
 [project.entry-points."bolinette.extensions"]
 web = "bolinette.web:WebExtension"
