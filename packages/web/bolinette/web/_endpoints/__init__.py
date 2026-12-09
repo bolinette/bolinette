@@ -1,4 +1,4 @@
-from bolinette.web._endpoints._error_handler import (
+from bolinette.web._endpoints._dispatch_error_handler import (
     DispatchErrorHandlerMeta as DispatchErrorHandlerMeta,
     dispatch_error_handler as dispatch_error_handler,
 )

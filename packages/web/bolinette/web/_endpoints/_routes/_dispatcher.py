@@ -9,7 +9,7 @@ from soupape import AsyncInjector, post_init
 
 from bolinette.core import Logger, meta
 from bolinette.core.configuration import ConfigSection, CoreConfigSection
-from bolinette.web._abstract import Request, Response, ResponseState
+from bolinette.web._abstract import Request, RequestMetadata, Response, ResponseState
 from bolinette.web._endpoints import EndpointDispatcher, EndpointProperties, PathParams, Route
 from bolinette.web._endpoints._routes._data import ResponseData
 from bolinette.web._endpoints._routes._middleware import Middleware, MiddlewareBag
@@ -93,7 +93,7 @@ class RouteDispatcher(EndpointDispatcher[Route]):
                 data = ResponseData()
                 self._prepare_scope(scoped, request=request, data=data, route=route)
                 bags = self._get_bags(MiddlewareBag, route.controller, route.func)
-                mdlws = await self._resolve_middlewares(Middleware, bags, scoped)
+                mdlws = await self._resolve_links(Middleware, bags, scoped)
                 result = await self._run_chain(mdlws, scoped, lambda: self._call_controller(route, scoped))
                 await writer.write_result(result, data)
         except Exception as err:
@@ -158,6 +158,7 @@ class RouteDispatcher(EndpointDispatcher[Route]):
         route: Route | None = None,
     ) -> None:
         scoped.services.add_scoped(instance_resolver(Request, request))
+        scoped.services.add_scoped(instance_resolver(RequestMetadata, request))
         scoped.services.add_scoped(instance_resolver(PathParams, PathParams(request.path_params)))
         scoped.services.add_scoped(instance_resolver(ResponseData, data))
         if route is not None:

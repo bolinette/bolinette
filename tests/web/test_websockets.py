@@ -1,4 +1,5 @@
 import json
+import logging
 from collections.abc import Awaitable, Callable, Generator
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, override
@@ -18,6 +19,8 @@ from bolinette.web import (
     ChannelGate,
     Message,
     PathParam,
+    RequestMetadata,
+    WebSocketConnection,
     WebSocketContext,
     WebSocketResponse,
     channel,
@@ -168,6 +171,10 @@ def _unsub(path: Any) -> dict[str, Any]:
 
 def _send(path: Any, data: Any) -> dict[str, Any]:
     return {"action": "send", "path": path, "data": data}
+
+
+def _subscribed(dispatcher: ChannelDispatcher) -> dict[Any, set[str]]:
+    return {socket: set(entry.paths) for socket, entry in dispatcher.connections.items()}
 
 
 def _errors(socket: _Socket) -> list[tuple[int, str, dict[str, Any]]]:
@@ -336,7 +343,7 @@ class TestSubscriptions:
         await _exchange(dispatcher, socket, _sub("/chat/rooms/42"))
 
         assert dispatcher.subscriptions == {"/chat/rooms/42": {socket}}
-        assert dispatcher.connections == {socket: {"/chat/rooms/42"}}
+        assert _subscribed(dispatcher) == {socket: {"/chat/rooms/42"}}
         assert socket.sent == []
 
     async def test_subscribing_twice_changes_nothing(self, make_app: AppFactory, cache: Cache) -> None:
@@ -376,10 +383,10 @@ class TestSubscriptions:
         await _exchange(dispatcher, socket, _sub("/chat/rooms/1"), _sub("/chat/rooms/2"), _unsub("/chat/rooms/1"))
 
         assert dispatcher.subscriptions == {"/chat/rooms/2": {socket}}
-        assert dispatcher.connections == {socket: {"/chat/rooms/2"}}
+        assert _subscribed(dispatcher) == {socket: {"/chat/rooms/2"}}
         assert socket.sent == []
 
-    async def test_unsubscribing_from_the_last_path_forgets_the_socket(
+    async def test_unsubscribing_from_the_last_path_keeps_the_connection(
         self, make_app: AppFactory, cache: Cache
     ) -> None:
         @topic("chat", cache=cache)
@@ -394,7 +401,7 @@ class TestSubscriptions:
         await _exchange(dispatcher, socket, _sub("/chat/rooms"), _unsub("/chat/rooms"))
 
         assert dispatcher.subscriptions == {}
-        assert dispatcher.connections == {}
+        assert _subscribed(dispatcher) == {socket: set()}
 
     async def test_unsubscribing_without_a_subscription_is_not_found(self, make_app: AppFactory, cache: Cache) -> None:
         @topic("chat", cache=cache)
@@ -441,7 +448,7 @@ class TestSubscriptions:
         await _exchange(dispatcher, first, {"action": "close"})
 
         assert dispatcher.subscriptions == {"/chat/rooms/1": {second}}
-        assert dispatcher.connections == {second: {"/chat/rooms/1"}}
+        assert _subscribed(dispatcher) == {first: set(), second: {"/chat/rooms/1"}}
 
     async def test_close_without_a_subscription_does_nothing(self, make_app: AppFactory) -> None:
         dispatcher = await _dispatcher(make_app)
@@ -1210,22 +1217,36 @@ class TestGates:
 
         assert (await blnt.injector.require(Counter)).hits == 2
 
-    async def test_unsub_and_close_gates_are_not_run(self, make_app: AppFactory, cache: Cache) -> None:
-        @with_gate(["unsub", "close"], _GateFailer)
+    async def test_a_gate_is_logged_as_a_gate(
+        self, make_app: AppFactory, cache: Cache, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        @topic("chat", cache=cache)
+        class Chat:
+            @with_gate("send", _GateBlocker)
+            @channel("rooms")
+            async def on_message(self) -> None:
+                pass
+
+        dispatcher = await _dispatcher(make_app)
+        caplog.set_level(logging.DEBUG)
+
+        await _exchange(dispatcher, _Socket(), _send("/chat/rooms", None))
+
+        assert "Calling gate _GateBlocker" in caplog.text
+
+    @pytest.mark.parametrize("action", ["unsub", "close"])
+    async def test_a_gate_on_an_ungated_action_is_an_init_error(
+        self, make_app: AppFactory, cache: Cache, action: str
+    ) -> None:
+        @with_gate(action, _GateFailer)
         @topic("chat", cache=cache)
         class Chat:
             @channel("rooms")
             async def on_message(self) -> None:
                 pass
 
-        dispatcher = await _dispatcher(make_app)
-        socket = _Socket()
-
-        await _exchange(dispatcher, socket, _sub("/chat/rooms"), _unsub("/chat/rooms"))
-        await _exchange(dispatcher, socket, _sub("/chat/rooms"), {"action": "close"})
-
-        assert socket.sent == []
-        assert dispatcher.subscriptions == {}
+        with pytest.raises(InitError, match=f"action '{action}', which runs no gates"):
+            await _dispatcher(make_app)
 
     async def test_a_gate_on_an_unknown_action_is_an_init_error(self, make_app: AppFactory, cache: Cache) -> None:
         @topic("chat", cache=cache)
@@ -1261,6 +1282,19 @@ class TestActionDecorators:
     def test_wrong_arguments_are_a_type_error(self, cache: Cache, args: tuple[Any, ...]) -> None:
         with pytest.raises(TypeError):
             channel_action(*args, cache=cache)
+
+    def test_an_action_is_gated_by_default(self, cache: Cache) -> None:
+        @channel_action("ping", cache=cache)
+        def ping() -> None:
+            pass
+
+        @channel_action("pong", gated=False, cache=cache)
+        def pong() -> None:
+            pass
+
+        actions = {a.name: a.gated for a in cache.get(ChannelAction.KEY, hint=ChannelAction)}
+
+        assert actions == {"ping": True, "pong": False}
 
     def test_an_action_has_no_owner(self) -> None:
         def ping() -> None:
@@ -1378,6 +1412,62 @@ class TestActions:
 
         assert calls == ["ping"]
 
+    async def test_a_gate_on_an_ungated_registered_action_is_an_init_error(
+        self, make_app: AppFactory, cache: Cache
+    ) -> None:
+        @channel_action("ping", gated=False, cache=cache)
+        def ping() -> None:
+            pass
+
+        @topic("chat", cache=cache)
+        class Chat:
+            @with_gate("ping", _GateBlocker)
+            @channel("rooms")
+            async def on_message(self) -> None:
+                pass
+
+        with pytest.raises(InitError, match="action 'ping', which runs no gates"):
+            await _dispatcher(make_app)
+
+    async def test_add_action_can_declare_an_ungated_action(self, make_app: AppFactory) -> None:
+        class Chat:
+            @with_gate("ping", _GateBlocker)
+            @channel("rooms")
+            async def on_message(self) -> None:
+                pass
+
+        dispatcher = await _dispatcher(make_app)
+        dispatcher.add_action("ping", lambda: None, gated=False)
+
+        with pytest.raises(InitError, match="action 'ping', which runs no gates"):
+            dispatcher.add_topic(wrap_type(Chat), "chat")
+
+    async def test_a_builtin_override_can_declare_gates(self, make_app: AppFactory, cache: Cache) -> None:
+        calls: list[str] = []
+
+        @channel_action("unsub", cache=cache)
+        async def unsub(request: ActionRequest, dispatcher: ChannelDispatcher) -> None:
+            async def _terminal() -> None:
+                calls.append("unsub")
+
+            channels, _ = dispatcher.find_channels(request.content["path"])
+            for endpoint in channels:
+                async with dispatcher.injector.get_scoped_injector() as scoped:
+                    await dispatcher.run_gates("unsub", endpoint, scoped, _terminal)
+
+        @topic("chat", cache=cache)
+        class Chat:
+            @with_gate("unsub", _GateTracer, calls)
+            @channel("rooms")
+            async def on_message(self) -> None:
+                pass
+
+        dispatcher = await _dispatcher(make_app)
+
+        await _exchange(dispatcher, _Socket(), _unsub("/chat/rooms"))
+
+        assert calls == ["in:gate", "unsub", "out:gate"]
+
     async def test_find_channels_returns_the_path_params(self, make_app: AppFactory, cache: Cache) -> None:
         @topic("chat", cache=cache)
         class Chat:
@@ -1462,7 +1552,45 @@ class TestWebSocketContext:
 
         assert [socket.sent for socket in sockets if not isinstance(socket, _BrokenSocket)] == [["hello"]] * 3
         assert sender.sent == []
-        assert len(dispatcher.subscriptions["/chat/rooms"]) == len(sockets)
+
+    async def test_a_failing_socket_loses_all_its_subscriptions(self, make_app: AppFactory, cache: Cache) -> None:
+        @topic("chat", cache=cache)
+        class Chat:
+            @channel("rooms/{room}")
+            async def on_message(self) -> None:
+                pass
+
+        blnt = await make_app()
+        dispatcher = await blnt.injector.require(ChannelDispatcher)
+        context = await blnt.injector.require(WebSocketContext)
+        broken, healthy = _BrokenSocket(), _Socket()
+        await _exchange(dispatcher, broken, _sub("/chat/rooms/1"), _sub("/chat/rooms/2"))
+        await _exchange(dispatcher, healthy, _sub("/chat/rooms/1"))
+
+        await context.send("/chat/rooms/1", "hello")
+
+        assert dispatcher.subscriptions == {"/chat/rooms/1": {healthy}}
+        assert _subscribed(dispatcher) == {healthy: {"/chat/rooms/1"}, broken: set()}
+        assert healthy.sent == ["hello"]
+
+    async def test_a_dropped_socket_can_still_be_removed(self, make_app: AppFactory, cache: Cache) -> None:
+        @topic("chat", cache=cache)
+        class Chat:
+            @channel("rooms")
+            async def on_message(self) -> None:
+                pass
+
+        blnt = await make_app()
+        dispatcher = await blnt.injector.require(ChannelDispatcher)
+        context = await blnt.injector.require(WebSocketContext)
+        broken = _BrokenSocket()
+        await _exchange(dispatcher, broken, _sub("/chat/rooms"))
+        await context.send("/chat/rooms", "hello")
+
+        await dispatcher.remove_connection(broken)
+
+        assert dispatcher.subscriptions == {}
+        assert dispatcher.connections == {}
 
     async def test_send_to_a_path_without_subscriber_does_nothing(self, make_app: AppFactory) -> None:
         blnt = await make_app()
@@ -1492,6 +1620,91 @@ class TestWebSocketContext:
         assert sender.sent == []
 
 
+class TestWebSocketConnection:
+    def test_headers_are_looked_up_without_case(self) -> None:
+        connection = WebSocketConnection("/ws", {"X-Token": "abc"}, {"q": ["1"]})
+
+        assert connection.path == "/ws"
+        assert connection.headers == {"x-token": "abc"}
+        assert connection.has_header("X-TOKEN")
+        assert connection.get_header("x-Token") == "abc"
+        assert not connection.has_header("other")
+        assert connection.query_params == {"q": ["1"]}
+
+    def test_an_empty_connection(self) -> None:
+        connection = WebSocketConnection()
+
+        assert (connection.path, connection.headers, connection.query_params) == ("", {}, {})
+
+    def test_request_metadata_is_satisfied(self) -> None:
+        metadata: RequestMetadata = WebSocketConnection()
+
+        assert metadata.query_params == {}
+
+
+class TestConnections:
+    async def test_an_added_connection_is_injected_in_actions(self, make_app: AppFactory, cache: Cache) -> None:
+        received: list[Any] = []
+
+        @channel_action("ping", cache=cache)
+        def ping(connection: WebSocketConnection, metadata: RequestMetadata) -> None:
+            received.extend([connection, metadata])
+
+        dispatcher = await _dispatcher(make_app)
+        socket = _Socket()
+        connection = WebSocketConnection("/ws")
+        dispatcher.add_connection(socket, connection)
+
+        await _exchange(dispatcher, socket, {"action": "ping"})
+
+        assert received == [connection, connection]
+
+    async def test_the_connection_is_injected_in_channels(self, make_app: AppFactory, cache: Cache) -> None:
+        received: list[Any] = []
+
+        @topic("chat", cache=cache)
+        class Chat:
+            @channel("rooms")
+            async def on_message(self, connection: WebSocketConnection, metadata: RequestMetadata) -> None:
+                received.extend([connection, metadata])
+
+        dispatcher = await _dispatcher(make_app)
+        socket = _Socket()
+        connection = WebSocketConnection("/ws")
+        dispatcher.add_connection(socket, connection)
+
+        await _exchange(dispatcher, socket, _send("/chat/rooms", None))
+
+        assert received == [connection, connection]
+
+    async def test_a_socket_without_a_connect_gets_an_empty_connection(
+        self, make_app: AppFactory, cache: Cache
+    ) -> None:
+        received: list[WebSocketConnection] = []
+
+        @channel_action("ping", cache=cache)
+        def ping(connection: WebSocketConnection) -> None:
+            received.append(connection)
+
+        dispatcher = await _dispatcher(make_app)
+        socket = _Socket()
+
+        await _exchange(dispatcher, socket, {"action": "ping"}, {"action": "ping"})
+
+        assert received[0] is received[1]
+        assert received[0].headers == {}
+        assert list(dispatcher.connections) == [socket]
+
+    async def test_remove_connection_forgets_the_connection(self, make_app: AppFactory) -> None:
+        dispatcher = await _dispatcher(make_app)
+        socket = _Socket()
+        dispatcher.add_connection(socket, WebSocketConnection())
+
+        await dispatcher.remove_connection(socket)
+
+        assert dispatcher.connections == {}
+
+
 class TestAsgi:
     async def test_messages_flow_through_the_application(self, make_app: AppFactory, cache: Cache) -> None:
         @topic("chat", cache=cache)
@@ -1516,6 +1729,31 @@ class TestAsgi:
 
         assert sent[0] == {"type": "websocket.accept"}
         assert [json.loads(m["text"]) for m in sent[1:]] == [{"room": 42, "text": "hello"}]
+
+    async def test_the_handshake_builds_the_connection(self, make_app: AppFactory, cache: Cache) -> None:
+        received: list[WebSocketConnection] = []
+
+        @topic("chat", cache=cache)
+        class Chat:
+            @channel("rooms")
+            async def on_message(self, connection: WebSocketConnection) -> None:
+                received.append(connection)
+
+        blnt = await make_app()
+        client = AsgiClient((await blnt.injector.require(AsgiApplication)).get_app())
+
+        await client.websocket(
+            {"type": "websocket.connect"},
+            ws_message(_send("/chat/rooms", None)),
+            path="/socket",
+            query="room=1&room=2&empty=",
+            headers=[(b"X-Client", b"tests")],
+        )
+
+        [connection] = received
+        assert connection.path == "/socket"
+        assert connection.get_header("x-client") == "tests"
+        assert connection.query_params == {"room": ["1", "2"], "empty": [""]}
 
     async def test_disconnecting_releases_the_subscriptions(self, make_app: AppFactory, cache: Cache) -> None:
         @topic("chat", cache=cache)

@@ -20,7 +20,7 @@ class ChannelProperties(EndpointProperties): ...
 
 @dataclass(slots=True)
 class EndpointBucket[T: EndpointProperties]:
-    KEY: ClassVar[str] = "__blnt_web_route_bucket__"
+    KEY: ClassVar[str] = "__blnt_web_endpoint_bucket__"
 
     _endpoints: list[T] = field(default_factory=list[T], init=False)
 

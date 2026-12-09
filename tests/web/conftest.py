@@ -163,15 +163,21 @@ class AsgiClient:
     async def json_request(self, method: str, path: str, payload: Any, **kwargs: Any) -> HttpResult:
         return await self.request(method, path, body=json.dumps(payload).encode(), **kwargs)
 
-    async def websocket(self, *events: Any, path: str = "/ws") -> list[dict[str, Any]]:
+    async def websocket(
+        self,
+        *events: Any,
+        path: str = "/ws",
+        query: str = "",
+        headers: Sequence[tuple[bytes, bytes]] = (),
+    ) -> list[dict[str, Any]]:
         scope: dict[str, Any] = {
             "type": "websocket",
             "asgi": {"version": "3.0"},
             "http_version": "1.1",
             "method": "GET",
             "path": path,
-            "query_string": b"",
-            "headers": [],
+            "query_string": query.encode(),
+            "headers": list(headers),
         }
         return await self._run(scope, [*events, {"type": "websocket.disconnect", "code": 1000}])
 

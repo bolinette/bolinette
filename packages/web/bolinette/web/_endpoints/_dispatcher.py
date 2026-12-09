@@ -12,7 +12,7 @@ from soupape import AsyncInjector, post_init
 from bolinette.core import Logger, meta
 from bolinette.core.configuration import ConfigSection, CoreConfigSection
 from bolinette.core.exceptions import InitError
-from bolinette.web._endpoints._error_handler import DispatchErrorHandlerMeta
+from bolinette.web._endpoints._dispatch_error_handler import DispatchErrorHandlerMeta
 from bolinette.web._endpoints._objects import Endpoint, EndpointBucket, EndpointProperties
 from bolinette.web._endpoints._tree import EndpointTree
 from bolinette.web._utils import get_cls_attrs, instance_resolver
@@ -20,6 +20,8 @@ from bolinette.web.exceptions import DispatchError, ErrorResponseContent, WebErr
 
 
 class EndpointDispatcher[E: Endpoint](ABC):
+    CHAIN_LABEL: ClassVar[str] = "middleware"
+
     def __init__(
         self,
         injector: AsyncInjector,
@@ -132,47 +134,47 @@ class EndpointDispatcher[E: Endpoint](ABC):
         return bags
 
     @staticmethod
-    async def _resolve_middlewares[M: GenericMiddleware, MM: GenericMiddlewareMeta](
-        mdlw_t: type[M],
-        bags: "Iterable[GenericMiddlewareBag[MM]]",
+    async def _resolve_links[L: ChainLink, LM: ChainLinkMeta](
+        link_t: type[L],
+        bags: "Iterable[ChainLinkBag[LM]]",
         scoped: AsyncInjector,
-    ) -> list[M]:
-        metas: dict[TWrap[Any], MM] = {}
+    ) -> list[L]:
+        metas: dict[TWrap[Any], LM] = {}
         for bag in bags:
             metas.update(reversed(bag.added.items()))
             for t in bag.removed:
                 metas.pop(t, None)
-        mdlws: list[M] = []
-        for t, mdlw_meta in metas.items():
-            mdlw: M = await scoped.require(t)
-            mdlw.options(*mdlw_meta.args, **mdlw_meta.kwargs)
-            mdlws.append(mdlw)
-        return mdlws
+        links: list[L] = []
+        for t, link_meta in metas.items():
+            link: L = await scoped.require(t)
+            link.options(*link_meta.args, **link_meta.kwargs)
+            links.append(link)
+        return links
 
     async def _run_chain(
         self,
-        mdlws: "Sequence[GenericMiddleware]",
+        links: "Sequence[ChainLink]",
         scoped: AsyncInjector,
         terminal: Callable[[], Awaitable[Any]],
         index: int = 0,
     ) -> Any:
         async def _next_handle() -> Any:
-            return await self._run_chain(mdlws, scoped, terminal, index + 1)
+            return await self._run_chain(links, scoped, terminal, index + 1)
 
-        if index >= len(mdlws):
+        if index >= len(links):
             return await terminal()
-        mdlw = mdlws[index]
-        self.logger.debug("Calling middleware %s", mdlw.__class__.__qualname__)
-        return await scoped.call(mdlw.handle, positional_args=[_next_handle])
+        link = links[index]
+        self.logger.debug("Calling %s %s", self.CHAIN_LABEL, link.__class__.__qualname__)
+        return await scoped.call(link.handle, positional_args=[_next_handle])
 
 
-class GenericMiddleware(Protocol):
+class ChainLink(Protocol):
     def options(self, *args: Any, **kwargs: Any) -> None: ...
 
     async def handle(self, next: Callable[[], Awaitable[Any]]) -> Any: ...
 
 
-class GenericMiddlewareMeta(Protocol):
+class ChainLinkMeta(Protocol):
     @property
     def args(self) -> tuple[Any, ...]: ...
 
@@ -184,9 +186,9 @@ class KeyedBag(Protocol):
     KEY: ClassVar[str]
 
 
-class GenericMiddlewareBag[MM: GenericMiddlewareMeta](Protocol):
+class ChainLinkBag[LM: ChainLinkMeta](Protocol):
     @property
-    def added(self) -> dict[TWrap[Any], MM]: ...
+    def added(self) -> dict[TWrap[Any], LM]: ...
 
     @property
     def removed(self) -> Collection[TWrap[Any]]: ...

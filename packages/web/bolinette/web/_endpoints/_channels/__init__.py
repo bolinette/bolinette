@@ -10,6 +10,7 @@ from bolinette.web._endpoints._channels._actions import (
     channel_action as channel_action,
 )
 from bolinette.web._endpoints._channels._objects import (
+    WebSocketConnection as WebSocketConnection,
     WebSocketTopic as WebSocketTopic,
     WebSocketTopicMeta as WebSocketTopicMeta,
 )

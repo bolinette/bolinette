@@ -16,6 +16,7 @@ class ChannelAction:
 
     name: str
     func: FWrap[..., Any]
+    gated: bool = True
 
     @property
     def owner(self) -> TWrap[Any] | None:
@@ -40,6 +41,7 @@ def channel_action[**P, T](
     name: str,
     /,
     *,
+    gated: bool = True,
     cache: Cache | None = None,
 ) -> Callable[[Callable[P, T]], Callable[P, T]]: ...
 @overload
@@ -48,10 +50,12 @@ def channel_action[**P, T](
     handler: Callable[P, T],
     /,
     *,
+    gated: bool = True,
     cache: Cache | None = None,
 ) -> Callable[P, T]: ...
 def channel_action(
     *args: Any,
+    gated: bool = True,
     cache: Cache | None = None,
 ) -> Any:
     match args:
@@ -63,7 +67,7 @@ def channel_action(
             raise TypeError(args)
 
     def decorator(handler: Callable[..., Any]) -> Callable[..., Any]:
-        Cache.with_fallback(cache).add(ChannelAction.KEY, ChannelAction(name, wrap_func(handler)))
+        Cache.with_fallback(cache).add(ChannelAction.KEY, ChannelAction(name, wrap_func(handler), gated))
         return handler
 
     if func is None:

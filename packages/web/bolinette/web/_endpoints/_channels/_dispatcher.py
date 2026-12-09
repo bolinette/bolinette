@@ -1,8 +1,9 @@
 import inspect
 import json
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from functools import partial
-from typing import Annotated, Any, TypeGuard, override
+from typing import Annotated, Any, ClassVar, TypeGuard, override
 
 from escondite import Cache
 from muotti import Mapper
@@ -12,12 +13,13 @@ from soupape import AsyncInjector, post_init
 from bolinette.core import Logger, meta
 from bolinette.core.configuration import ConfigSection, CoreConfigSection
 from bolinette.core.exceptions import InitError
-from bolinette.web._abstract import WebSocketRequest, WebSocketResponse
+from bolinette.web._abstract import RequestMetadata, WebSocketRequest, WebSocketResponse
 from bolinette.web._endpoints import Channel, ChannelProperties, EndpointDispatcher, EndpointProperties, PathParams
 from bolinette.web._endpoints._channels._actions import ActionPayload, ActionRequest, ChannelAction
 from bolinette.web._endpoints._channels._gate import ChannelGate, ChannelGateBag
 from bolinette.web._endpoints._channels._objects import (
     IncomingMessage,
+    WebSocketConnection,
     WebSocketTopic,
     WebSocketTopicMeta,
 )
@@ -34,7 +36,15 @@ def _is_action_request(content: Any) -> TypeGuard[dict[str, Any]]:
     return isinstance(values.get("action"), str)
 
 
+@dataclass(slots=True)
+class Socket:
+    connection: WebSocketConnection
+    paths: set[str] = field(default_factory=set[str])
+
+
 class ChannelDispatcher(EndpointDispatcher[Channel]):
+    CHAIN_LABEL: ClassVar[str] = "gate"
+
     def __init__(
         self,
         injector: AsyncInjector,
@@ -44,13 +54,13 @@ class ChannelDispatcher(EndpointDispatcher[Channel]):
     ) -> None:
         super().__init__(injector, logger, core_section, mapper)
         self.subscriptions: dict[str, set[WebSocketResponse]] = {}
-        self.connections: dict[WebSocketResponse, set[str]] = {}
+        self.connections: dict[WebSocketResponse, Socket] = {}
         self._actions: dict[str, ChannelAction] = {}
 
     @post_init
     def _init_actions(self, cache: Cache) -> None:
-        for name, handler in self._get_default_action_handlers().items():
-            self.add_action(name, handler)
+        for name, (handler, gated) in self._get_default_action_handlers().items():
+            self.add_action(name, handler, gated=gated)
         registered: dict[str, ChannelAction] = {}
         for action in cache.get(ChannelAction.KEY, hint=ChannelAction, raises=False):
             if action.name in registered:
@@ -80,10 +90,16 @@ class ChannelDispatcher(EndpointDispatcher[Channel]):
     ) -> None:
         self.tree.add(Channel(self.join_paths(topic_path, channel_path), topic, channel_func))
 
-    def add_action(self, name: str, handler: Callable[..., Any] | FWrap[..., Any]) -> None:
+    def add_action(
+        self,
+        name: str,
+        handler: Callable[..., Any] | FWrap[..., Any],
+        *,
+        gated: bool = True,
+    ) -> None:
         if not isinstance(handler, FWrap):
             handler = wrap_func(handler)
-        self._actions[name] = ChannelAction(name, handler)  # pyright: ignore[reportUnknownArgumentType]
+        self._actions[name] = ChannelAction(name, handler, gated)  # pyright: ignore[reportUnknownArgumentType]
 
     @override
     def _create_endpoint(
@@ -99,18 +115,20 @@ class ChannelDispatcher(EndpointDispatcher[Channel]):
             for name in bag.actions:
                 if name not in self._actions:
                     raise InitError(f"Channel {func}, gates are registered for unknown action '{name}'")
+                if not self._actions[name].gated:
+                    raise InitError(f"Channel {func}, gates are registered for action '{name}', which runs no gates")
         return Channel(path, owner, func)
 
     @override
     def _get_default_dispatch_error_handlers(self) -> dict[type[DispatchError], Callable[..., Any]]:
         return {ChannelNotFoundDispatchError: self._handle_channel_not_found}
 
-    def _get_default_action_handlers(self) -> dict[str, Callable[..., Any]]:
+    def _get_default_action_handlers(self) -> dict[str, tuple[Callable[..., Any], bool]]:
         return {
-            "sub": self._subscribe_action,
-            "unsub": self._unsubscribe_action,
-            "send": self._send_action,
-            "close": self._close_action,
+            "sub": (self._subscribe_action, True),
+            "unsub": (self._unsubscribe_action, False),
+            "send": (self._send_action, True),
+            "close": (self._close_action, False),
         }
 
     async def dispatch(self, request: WebSocketRequest, response: WebSocketResponse) -> None:
@@ -124,9 +142,12 @@ class ChannelDispatcher(EndpointDispatcher[Channel]):
             action = self._actions.get(content["action"])
             if action is None:
                 raise BadRequestError(f"Invalid message, unknown action '{content['action']}'", "ws.bad_request")
+            connection = self._get_socket(response).connection
             async with self.injector.get_scoped_injector() as scoped:
                 scoped.services.add_scoped(instance_resolver(ActionRequest, ActionRequest(action, content)))
                 scoped.services.add_scoped(instance_resolver(WebSocketResponse, response))
+                scoped.services.add_scoped(instance_resolver(WebSocketConnection, connection))
+                scoped.services.add_scoped(instance_resolver(RequestMetadata, connection))
                 result = await scoped.call(action.func)
                 if inspect.isawaitable(result):
                     await result
@@ -135,8 +156,12 @@ class ChannelDispatcher(EndpointDispatcher[Channel]):
             _, payload = self.create_error_payload(err)
             await response.send(json=to_json_value(self.mapper, payload))
 
+    def add_connection(self, response: WebSocketResponse, connection: WebSocketConnection) -> None:
+        self.connections[response] = Socket(connection)
+
     async def remove_connection(self, response: WebSocketResponse) -> None:
-        self._close(response)
+        self.drop_subscriptions(response)
+        self.connections.pop(response, None)
 
     def find_channels(self, path: str) -> tuple[list[Channel], PathParams]:
         path_params = PathParams()
@@ -154,7 +179,7 @@ class ChannelDispatcher(EndpointDispatcher[Channel]):
             for bag in self._get_bags(ChannelGateBag, channel.topic, channel.func)
             if action in bag.actions
         ]
-        gates = await self._resolve_middlewares(ChannelGate, bags, scoped)
+        gates = await self._resolve_links(ChannelGate, bags, scoped)
         return await self._run_chain(gates, scoped, terminal)
 
     async def _subscribe_action(
@@ -171,7 +196,7 @@ class ChannelDispatcher(EndpointDispatcher[Channel]):
             if not await self._gates_pass(request, channel, path_params, response):
                 return
         self.subscriptions.setdefault(payload.path, set()).add(response)
-        self.connections.setdefault(response, set()).add(payload.path)
+        self._get_socket(response).paths.add(payload.path)
 
     async def _gates_pass(
         self,
@@ -196,7 +221,7 @@ class ChannelDispatcher(EndpointDispatcher[Channel]):
         payload: Annotated[PathActionPayload, ActionPayload()],
         response: WebSocketResponse,
     ) -> None:
-        if payload.path not in self.connections.get(response, ()):
+        if payload.path not in self._get_socket(response).paths:
             raise NotFoundError("Subscription not found", "ws.subscription.not_found", {"path": payload.path})
         self._remove_subscription(payload.path, response)
 
@@ -233,7 +258,7 @@ class ChannelDispatcher(EndpointDispatcher[Channel]):
             await result
 
     def _close_action(self, response: WebSocketResponse) -> None:
-        self._close(response)
+        self.drop_subscriptions(response)
 
     async def _handle_dispatch_error(self, error: DispatchError, response: WebSocketResponse) -> None:
         async with self.injector.get_scoped_injector() as scoped:
@@ -247,8 +272,8 @@ class ChannelDispatcher(EndpointDispatcher[Channel]):
     def _handle_channel_not_found(self, error: ChannelNotFoundDispatchError) -> None:
         raise NotFoundError("Unknown channel", "ws.channel.not_found", {"path": error.path})
 
-    def _close(self, response: WebSocketResponse) -> None:
-        for path in list(self.connections.get(response, ())):
+    def drop_subscriptions(self, response: WebSocketResponse) -> None:
+        for path in list(self._get_socket(response).paths):
             self._remove_subscription(path, response)
 
     def _remove_subscription(self, path: str, response: WebSocketResponse) -> None:
@@ -256,13 +281,15 @@ class ChannelDispatcher(EndpointDispatcher[Channel]):
         sockets.remove(response)
         if not sockets:
             del self.subscriptions[path]
-        paths = self.connections[response]
-        paths.remove(path)
-        if not paths:
-            del self.connections[response]
+        self.connections[response].paths.remove(path)
 
-    @staticmethod
+    def _get_socket(self, response: WebSocketResponse) -> Socket:
+        if response not in self.connections:
+            self.connections[response] = Socket(WebSocketConnection())
+        return self.connections[response]
+
     def _prepare_scope(
+        self,
         scoped: AsyncInjector,
         *,
         request: ActionRequest,
@@ -275,6 +302,9 @@ class ChannelDispatcher(EndpointDispatcher[Channel]):
         scoped.services.add_scoped(instance_resolver(Channel, channel))
         scoped.services.add_scoped(instance_resolver(PathParams, path_params))
         scoped.services.add_scoped(instance_resolver(WebSocketResponse, response))
+        connection = self._get_socket(response).connection
+        scoped.services.add_scoped(instance_resolver(WebSocketConnection, connection))
+        scoped.services.add_scoped(instance_resolver(RequestMetadata, connection))
         if message is not None:
             scoped.services.add_scoped(instance_resolver(IncomingMessage, message))
 
@@ -289,4 +319,7 @@ class WebSocketContext:
             try:
                 await socket.send(json=value)
             except Exception:
-                self._dispatcher.logger.exception("Could not send a message to a subscriber of %s", path)
+                self._dispatcher.logger.exception(
+                    "Could not send a message to a subscriber of %s, dropping its subscriptions", path
+                )
+                self._dispatcher.drop_subscriptions(socket)

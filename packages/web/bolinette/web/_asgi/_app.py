@@ -24,7 +24,7 @@ from bolinette.web._asgi._types import (
     WebSocketResult,
     WebSocketScope,
 )
-from bolinette.web._endpoints._channels import ChannelDispatcher
+from bolinette.web._endpoints._channels import ChannelDispatcher, WebSocketConnection
 from bolinette.web._endpoints._routes import RouteDispatcher
 from bolinette.web._events import (
     WEB_HTTP_INITIALIZED_EVENT,
@@ -113,6 +113,12 @@ class AsgiApplication:
             case "http.disconnect":
                 return
 
+    @staticmethod
+    def _ws_connection(scope: WebSocketScope) -> WebSocketConnection:
+        headers = {k.decode().lower(): v.decode() for (k, v) in scope["headers"]}
+        query = parse_qs(scope["query_string"].decode(), keep_blank_values=True)
+        return WebSocketConnection(scope["path"], headers, query)
+
     async def _handle_ws_connect(self, send: Callable[[WebSocketConnectResult], Awaitable[None]]) -> None:
         try:
             await send({"type": "websocket.accept"})
@@ -126,22 +132,24 @@ class AsgiApplication:
         receive: Callable[[], Awaitable[WebSocketReceivedEvent]],
         send: Callable[[WebSocketResult], Awaitable[None]],
     ) -> None:
-        del scope
         if not self._ws_initialized:
             self._ws_initialized = True
             await self._blnt.dispatch_event(WEB_WS_INITIALIZED_EVENT)
         response = AsgiSocketResponse(send)
-        while True:
-            received = await receive()
-            match received["type"]:
-                case "websocket.connect":
-                    await self._handle_ws_connect(send)
-                case "websocket.receive":
-                    request = AsgiSocketRequest(received.get("bytes", None), received.get("text", None))
-                    await self._channel_dispatcher.dispatch(request, response)
-                case "websocket.disconnect":
-                    await self._channel_dispatcher.remove_connection(response)
-                    break
+        try:
+            while True:
+                received = await receive()
+                match received["type"]:
+                    case "websocket.connect":
+                        self._channel_dispatcher.add_connection(response, self._ws_connection(scope))
+                        await self._handle_ws_connect(send)
+                    case "websocket.receive":
+                        request = AsgiSocketRequest(received.get("bytes", None), received.get("text", None))
+                        await self._channel_dispatcher.dispatch(request, response)
+                    case "websocket.disconnect":
+                        break
+        finally:
+            await self._channel_dispatcher.remove_connection(response)
 
     def get_app(self) -> AsgiCallable:
         async def app(

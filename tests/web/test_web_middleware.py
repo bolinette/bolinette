@@ -1,6 +1,8 @@
+import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import pytest
 from escondite import Cache
 from peritype import wrap_type
 
@@ -173,6 +175,23 @@ class TestMiddlewareExecution:
 
         assert result.status == 403
         assert result.json()["errors"][0]["code"] == "test.blocked"
+
+    async def test_a_middleware_is_logged_as_a_middleware(
+        self, make_app: AppFactory, cache: Cache, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        @with_middleware(Blocker)
+        @controller("items", cache=cache)
+        class Ctrl(Controller):
+            @get("")
+            async def index(self) -> str:
+                return "ok"
+
+        client = await _client(make_app)
+        caplog.set_level(logging.DEBUG)
+
+        await client.request("GET", "/items")
+
+        assert "Calling middleware Blocker" in caplog.text
 
     async def test_middleware_dependencies_are_injected(self, make_app: AppFactory, cache: Cache) -> None:
         class Counter:

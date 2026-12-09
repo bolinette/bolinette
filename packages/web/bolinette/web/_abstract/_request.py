@@ -2,6 +2,17 @@ import json
 from typing import Any, Literal, Protocol
 
 
+class RequestMetadata(Protocol):
+    @property
+    def headers(self) -> dict[str, str]: ...
+
+    @property
+    def query_params(self) -> dict[str, list[str]]: ...
+
+    def has_header(self, key: str, /) -> bool: ...
+    def get_header(self, key: str, /) -> str: ...
+
+
 class Request(Protocol):
     method: str
     path: str

@@ -8,7 +8,18 @@ from escondite import Cache
 
 from bolinette.core import Bolinette, make_bolinette
 from bolinette.core.exceptions import InitError
-from bolinette.web import AsgiApplication, BlntAuthOptions, Controller, WebExtension, controller, get, with_middleware
+from bolinette.web import (
+    AsgiApplication,
+    BlntAuthOptions,
+    Controller,
+    WebExtension,
+    channel,
+    controller,
+    get,
+    topic,
+    with_gate,
+    with_middleware,
+)
 from bolinette.web.auth import (
     Authenticated,
     AuthProvider,
@@ -20,7 +31,7 @@ from bolinette.web.auth import (
     blnt_auth_user_transformer,
 )
 from bolinette.web.exceptions import ForbiddenError, UnauthorizedError
-from tests.web.conftest import AppFactory, AsgiClient, blnt_auth_env
+from tests.web.conftest import AppFactory, AsgiClient, blnt_auth_env, ws_message
 
 HMAC_KEY = "0123456789abcdef0123456789abcdef"
 
@@ -52,6 +63,28 @@ def _me_controller(cache: Cache) -> None:
         @get("")
         async def who(self, user: UserInfo) -> str:
             return user.name
+
+        @with_middleware(Authenticated, query_param="token")
+        @get("query")
+        async def who_by_query(self, user: UserInfo) -> str:
+            return user.name
+
+
+def _chat_topic(cache: Cache, received: list[str], **options: Any) -> None:
+    @with_gate(["sub", "send"], Authenticated, **options)
+    @topic("chat", cache=cache)
+    class Chat:
+        @channel("rooms")
+        async def on_message(self, user: UserInfo) -> None:
+            received.append(user.name)
+
+
+def _replies(sent: list[dict[str, Any]]) -> list[tuple[int, str]]:
+    replies = [json.loads(m["text"]) for m in sent if m["type"] == "websocket.send"]
+    return [(reply["status"], reply["errors"][0]["code"]) for reply in replies]
+
+
+_SEND = {"action": "send", "path": "/chat/rooms", "data": None}
 
 
 async def _auth_app(cache: Cache, options: BlntAuthOptions | None = None) -> Bolinette:
@@ -184,6 +217,144 @@ class TestAuthenticatedMiddleware:
         result = await client.request("GET", "/me", headers=[(b"authorization", b"Bearer user:bob")])
 
         assert result.text == "bob"
+
+    async def test_a_query_token_is_ignored_by_default(self, make_app: AppFactory, cache: Cache) -> None:
+        _me_controller(cache)
+        auth_provider(_UserProvider, cache=cache)
+        blnt = await make_app()
+        client = AsgiClient((await blnt.injector.require(AsgiApplication)).get_app())
+
+        result = await client.request("GET", "/me", query="token=user:bob")
+
+        assert result.status == 401
+        assert result.json()["errors"][0]["code"] == "unauthorized"
+
+    async def test_a_query_token_is_accepted_when_opted_in(self, make_app: AppFactory, cache: Cache) -> None:
+        _me_controller(cache)
+        auth_provider(_UserProvider, cache=cache)
+        blnt = await make_app()
+        client = AsgiClient((await blnt.injector.require(AsgiApplication)).get_app())
+
+        result = await client.request("GET", "/me/query", query="token=user:bob")
+
+        assert result.text == "bob"
+
+    async def test_the_header_wins_over_the_query_token(self, make_app: AppFactory, cache: Cache) -> None:
+        _me_controller(cache)
+        auth_provider(_UserProvider, cache=cache)
+        blnt = await make_app()
+        client = AsgiClient((await blnt.injector.require(AsgiApplication)).get_app())
+
+        result = await client.request(
+            "GET", "/me/query", query="token=user:bob", headers=[(b"authorization", b"Bearer user:alice")]
+        )
+
+        assert result.text == "alice"
+
+    async def test_an_opted_in_route_without_any_token(self, make_app: AppFactory, cache: Cache) -> None:
+        _me_controller(cache)
+        blnt = await make_app()
+        client = AsgiClient((await blnt.injector.require(AsgiApplication)).get_app())
+
+        result = await client.request("GET", "/me/query")
+
+        assert result.status == 401
+        assert result.json()["errors"][0]["code"] == "unauthorized"
+
+    async def test_an_empty_bearer_token_is_missing(self, make_app: AppFactory, cache: Cache) -> None:
+        _me_controller(cache)
+        auth_provider(_UserProvider, cache=cache)
+        blnt = await make_app()
+        client = AsgiClient((await blnt.injector.require(AsgiApplication)).get_app())
+
+        result = await client.request("GET", "/me", headers=[(b"authorization", b"Bearer ")])
+
+        assert result.status == 401
+        assert result.json()["errors"][0]["code"] == "unauthorized"
+
+    async def test_an_empty_query_token_is_missing(self, make_app: AppFactory, cache: Cache) -> None:
+        _me_controller(cache)
+        auth_provider(_UserProvider, cache=cache)
+        blnt = await make_app()
+        client = AsgiClient((await blnt.injector.require(AsgiApplication)).get_app())
+
+        result = await client.request("GET", "/me/query", query="token=")
+
+        assert result.status == 401
+        assert result.json()["errors"][0]["code"] == "unauthorized"
+
+
+class TestAuthenticatedGate:
+    async def test_a_header_token_reaches_the_channel(self, make_app: AppFactory, cache: Cache) -> None:
+        received: list[str] = []
+        _chat_topic(cache, received)
+        auth_provider(_UserProvider, cache=cache)
+        blnt = await make_app()
+        client = AsgiClient((await blnt.injector.require(AsgiApplication)).get_app())
+
+        sent = await client.websocket(
+            {"type": "websocket.connect"}, ws_message(_SEND), headers=[(b"authorization", b"Bearer user:bob")]
+        )
+
+        assert _replies(sent) == []
+        assert received == ["bob"]
+
+    async def test_a_query_token_is_accepted_when_opted_in(self, make_app: AppFactory, cache: Cache) -> None:
+        received: list[str] = []
+        _chat_topic(cache, received, query_param="token")
+        auth_provider(_UserProvider, cache=cache)
+        blnt = await make_app()
+        client = AsgiClient((await blnt.injector.require(AsgiApplication)).get_app())
+
+        sent = await client.websocket({"type": "websocket.connect"}, ws_message(_SEND), query="token=user:bob")
+
+        assert _replies(sent) == []
+        assert received == ["bob"]
+
+    async def test_a_query_token_is_ignored_by_default(self, make_app: AppFactory, cache: Cache) -> None:
+        received: list[str] = []
+        _chat_topic(cache, received)
+        auth_provider(_UserProvider, cache=cache)
+        blnt = await make_app()
+        client = AsgiClient((await blnt.injector.require(AsgiApplication)).get_app())
+
+        sent = await client.websocket({"type": "websocket.connect"}, ws_message(_SEND), query="token=user:bob")
+
+        assert _replies(sent) == [(401, "unauthorized")]
+        assert received == []
+
+    @pytest.mark.parametrize(
+        ("headers", "expected"),
+        [
+            ([], (401, "unauthorized")),
+            ([(b"authorization", b"Basic abc")], (400, "auth.token.bad_format")),
+            ([(b"authorization", b"Bearer nope")], (401, "auth.token.unverified")),
+        ],
+        ids=["no token", "not a bearer token", "unverified token"],
+    )
+    async def test_a_refused_token_stops_the_send(
+        self, make_app: AppFactory, cache: Cache, headers: list[tuple[bytes, bytes]], expected: tuple[int, str]
+    ) -> None:
+        received: list[str] = []
+        _chat_topic(cache, received)
+        blnt = await make_app()
+        client = AsgiClient((await blnt.injector.require(AsgiApplication)).get_app())
+
+        sent = await client.websocket({"type": "websocket.connect"}, ws_message(_SEND), headers=headers)
+
+        assert _replies(sent) == [expected]
+        assert received == []
+
+    async def test_a_refused_token_stops_the_subscription(self, make_app: AppFactory, cache: Cache) -> None:
+        _chat_topic(cache, [])
+        blnt = await make_app()
+        client = AsgiClient((await blnt.injector.require(AsgiApplication)).get_app())
+
+        sent = await client.websocket(
+            {"type": "websocket.connect"}, ws_message({"action": "sub", "path": "/chat/rooms"})
+        )
+
+        assert _replies(sent) == [(401, "unauthorized")]
 
 
 class TestBolinetteAuthProvider:

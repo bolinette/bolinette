@@ -548,6 +548,20 @@ class TestInjectedRequestState:
         assert result.headers["x-test"] == "yes"
         assert result.json() == {"path": "/r", "method": "GET"}
 
+    async def test_the_request_is_injectable_as_request_metadata(self, make_app: AppFactory, cache: Cache) -> None:
+        from bolinette.web import Request, RequestMetadata
+
+        @controller("r", cache=cache)
+        class Ctrl(Controller):
+            @get("")
+            async def index(self, request: Request, metadata: RequestMetadata) -> bool:
+                return metadata is request
+
+        client = await _client(make_app)
+        result = await client.request("GET", "/r")
+
+        assert result.json() is True
+
 
 class TestPayloadErrorTranslation:
     def _route(self) -> Any:

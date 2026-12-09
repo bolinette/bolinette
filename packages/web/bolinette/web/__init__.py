@@ -1,4 +1,9 @@
-from bolinette.web._abstract import Request as Request, Response as Response, ResponseState as ResponseState
+from bolinette.web._abstract import (
+    Request as Request,
+    RequestMetadata as RequestMetadata,
+    Response as Response,
+    ResponseState as ResponseState,
+)
 from bolinette.web._asgi import AsgiApplication as AsgiApplication, create_asgi_app as create_asgi_app
 from bolinette.web._config import BlntAuthOptions as BlntAuthOptions
 from bolinette.web._events import (
@@ -29,6 +34,7 @@ from bolinette.web._endpoints._channels import (
     channel_action as channel_action,
     Message as Message,
     SocketContent as SocketContent,
+    WebSocketConnection as WebSocketConnection,
     WebSocketContext as WebSocketContext,
     WebSocketRequest as WebSocketRequest,
     WebSocketResponse as WebSocketResponse,
