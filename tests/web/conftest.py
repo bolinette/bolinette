@@ -196,10 +196,11 @@ def write_env(env_folder: Path, content: str) -> None:
     (env_folder / "env.toml").write_text(content)
 
 
-def blnt_auth_env(env_folder: Path, signing: str, encryption: str = "") -> None:
+def blnt_auth_env(env_folder: Path, *keys: str, active: str = "main", encryption: str = "") -> None:
+    key_tables = "".join(f"\n[[blntauth.signing.keys]]\n{key}\n" for key in keys)
     write_env(
         env_folder,
         "[core]\ndebug = false\n\n"
         '[blntauth]\nissuer = "bolinette"\naudience = ["tests"]\n\n'
-        f"[blntauth.signing]\n{signing}\n{encryption}",
+        f'[blntauth.signing]\nactive = "{active}"\n{key_tables}\n{encryption}',
     )

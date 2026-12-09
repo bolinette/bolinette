@@ -1,22 +1,24 @@
-import hashlib
 import json
+import os
+import re
+import secrets
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from bolinette.core.commands import CommandOption
 from bolinette.core.exceptions import BolinetteError, InitError
+from bolinette.web.auth._blntauth import ENCRYPTION_KEY_SIZES, EncryptionAlgorithm
 
-_MISSING_LIBRARY = "Library pyjwt is not available, install bolinette-web[auth]"
+_MISSING_LIBRARY = "Library joserfc is not available, install bolinette-web[auth]"
+_KID_PATTERN = re.compile(r"[A-Za-z0-9._-]+")
 
-type EncryptionAlgorithm = Literal["AESGCM", "ChaCha20Poly1305", "AESCCM", "AESSIV", "AESOCB3", "AESGCMSIV"]
+type RsaAlgorithm = Literal["RS256", "RS384", "RS512"]
 
-_ALLOWED_SIZES: dict[str, tuple[int, ...]] = {
-    "AESGCM": (128, 192, 256),
-    "AESCCM": (128, 192, 256),
-    "AESOCB3": (128, 192, 256),
-    "AESGCMSIV": (128, 192, 256),
-    "AESSIV": (256, 384, 512),
-}
+
+def _check_kid(kid: str) -> str:
+    if not _KID_PATTERN.fullmatch(kid) or kid in (".", ".."):
+        raise BolinetteError(f"Key id '{kid}' can only hold letters, digits, '.', '_' and '-'")
+    return kid
 
 
 def _prepare_outdir(outdir: str) -> Path:
@@ -28,95 +30,98 @@ def _prepare_outdir(outdir: str) -> Path:
     return output_path
 
 
-def _generate_rsa_key(size: int, outdir: str, keyname: str, passphrase: bytes | None, jwk: bool) -> None:
+def _write_new(path: Path, content: bytes | str) -> Path:
+    if path.exists():
+        raise BolinetteError(f"File {path} already exists, choose another key id")
+    if isinstance(content, str):
+        path.write_text(content)
+    else:
+        path.write_bytes(content)
+    return path
+
+
+def _generate_rsa_key(
+    size: int,
+    outdir: str,
+    kid: str | None,
+    passphrase: bytes | None,
+    jwk: bool,
+    algo: RsaAlgorithm,
+) -> str:
     try:
-        import jwt.algorithms
         from cryptography.hazmat.primitives import serialization as crypto_serial
         from cryptography.hazmat.primitives.asymmetric import rsa as crypto_rsa
+        from joserfc.jwk import RSAKey
     except ImportError as err:
         raise InitError(_MISSING_LIBRARY) from err
 
+    if kid is not None:
+        _check_kid(kid)
     output_path = _prepare_outdir(outdir)
 
     private_key = crypto_rsa.generate_private_key(public_exponent=65537, key_size=size)
+    jwk_key = RSAKey.import_key(private_key)
+    kid = kid or jwk_key.thumbprint()
+
     private_bytes = private_key.private_bytes(
         crypto_serial.Encoding.PEM,
         crypto_serial.PrivateFormat.PKCS8,
         crypto_serial.BestAvailableEncryption(passphrase) if passphrase else crypto_serial.NoEncryption(),
     )
-    keyhash = hashlib.blake2s(private_bytes).hexdigest()
-    (output_path / f"{keyname}.pem").write_bytes(private_bytes)
-
-    public_key = private_key.public_key()
-    public_bytes = public_key.public_bytes(
+    public_bytes = private_key.public_key().public_bytes(
         crypto_serial.Encoding.PEM,
         crypto_serial.PublicFormat.SubjectPublicKeyInfo,
     )
-    (output_path / f"{keyname}.pem.pub").write_bytes(public_bytes)
+    private_file = _write_new(output_path / f"{kid}.pem", private_bytes)
+    public_file = _write_new(output_path / f"{kid}.pem.pub", public_bytes)
 
     if jwk:
-        private_jwk: dict[str, Any] = jwt.algorithms.RSAAlgorithm.to_jwk(private_key, as_dict=True)
-        private_jwk = {"kid": keyhash, **private_jwk}
-        (output_path / f"{keyname}.private.jwk.json").write_text(
-            json.dumps(private_jwk, indent=2, separators=(",", ": "))
-        )
-        public_jwk: dict[str, Any] = jwt.algorithms.RSAAlgorithm.to_jwk(public_key, as_dict=True)
-        public_jwk = {"kid": keyhash, **public_jwk}
-        (output_path / f"{keyname}.public.jwk.json").write_text(
-            json.dumps(public_jwk, indent=2, separators=(",", ": "))
-        )
+        for private, suffix in ((True, "private"), (False, "public")):
+            _write_new(
+                output_path / f"{kid}.{suffix}.jwk.json",
+                json.dumps({"kid": kid, **jwk_key.as_dict(private=private)}, indent=2, separators=(",", ": ")),
+            )
+
+    lines = [
+        "[[blntauth.signing.keys]]",
+        f'kid = "{kid}"',
+        f'type = "{algo}"',
+        f'private_key_file = "{private_file}"',
+        f'public_key_file = "{public_file}"',
+    ]
+    if passphrase:
+        lines.append('passphrase = "<the passphrase given with -p>"')
+    return "\n".join(lines)
 
 
-def _checked_size(algo: str, size: int | None, default: int) -> int:
-    allowed = _ALLOWED_SIZES[algo]
-    if size is None:
-        return default
-    if size not in allowed:
-        raise BolinetteError(f"Key size for {algo} must be one of {', '.join(str(s) for s in allowed)}")
-    return size
-
-
-def _generate_encryption_key(algo: EncryptionAlgorithm, size: int | None, outdir: str, keyname: str) -> None:
-    try:
-        from cryptography.hazmat.primitives.ciphers import aead
-    except ImportError as err:
-        raise InitError(_MISSING_LIBRARY) from err
-
-    key: bytes
-    match algo:
-        case "AESGCM":
-            key = aead.AESGCM.generate_key(_checked_size(algo, size, 128))
-        case "ChaCha20Poly1305":
-            if size is not None:
-                raise BolinetteError("Key size must not be specified for ChaCha20Poly1305")
-            key = aead.ChaCha20Poly1305.generate_key()
-        case "AESCCM":
-            key = aead.AESCCM.generate_key(_checked_size(algo, size, 128))
-        case "AESSIV":
-            key = aead.AESSIV.generate_key(_checked_size(algo, size, 256))
-        case "AESOCB3":
-            key = aead.AESOCB3.generate_key(_checked_size(algo, size, 128))
-        case "AESGCMSIV":
-            key = aead.AESGCMSIV.generate_key(_checked_size(algo, size, 128))
-
+def _generate_encryption_key(algo: EncryptionAlgorithm, outdir: str, kid: str | None) -> str:
+    kid = _check_kid(kid) if kid is not None else secrets.token_hex(8)
     output_path = _prepare_outdir(outdir)
-    (output_path / f"{keyname}.aes").write_bytes(key)
+    key_file = _write_new(output_path / f"{kid}.aes", os.urandom(ENCRYPTION_KEY_SIZES[algo]))
+    return "\n".join(
+        [
+            "[[blntauth.encryption.keys]]",
+            f'kid = "{kid}"',
+            f'type = "{algo}"',
+            f'file = "{key_file}"',
+        ]
+    )
 
 
 async def new_rsa_key(
     size: Annotated[Literal[2048, 3072, 4096], CommandOption("s")] = 2048,
     outdir: Annotated[str, CommandOption("o")] = "env/keys",
-    keyname: Annotated[str, CommandOption("n")] = "sign",
+    kid: Annotated[str | None, CommandOption("k")] = None,
     passphrase: Annotated[bytes | None, CommandOption("p")] = None,
     jwk: Annotated[bool, CommandOption()] = False,
+    algo: Annotated[RsaAlgorithm, CommandOption("a")] = "RS256",
 ) -> None:
-    _generate_rsa_key(size, outdir, keyname, passphrase, jwk)
+    print(_generate_rsa_key(size, outdir, kid, passphrase, jwk, algo))
 
 
 async def new_encryption_key(
     algo: Annotated[EncryptionAlgorithm, CommandOption("a")],
-    size: Annotated[int | None, CommandOption("s")] = None,
     outdir: Annotated[str, CommandOption("o")] = "env/keys",
-    keyname: Annotated[str, CommandOption("n")] = "encrypt",
+    kid: Annotated[str | None, CommandOption("k")] = None,
 ) -> None:
-    _generate_encryption_key(algo, size, outdir, keyname)
+    print(_generate_encryption_key(algo, outdir, kid))

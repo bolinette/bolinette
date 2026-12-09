@@ -1,10 +1,9 @@
-import base64
-import os
+import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, cast, overload
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol, overload
 
 import pydantic
 from escondite import Cache
@@ -23,28 +22,35 @@ from bolinette.web._endpoints import Route
 from bolinette.web._endpoints._resolution import build_payload_error
 from bolinette.web._endpoints._routes import Payload, RouteDispatcher
 from bolinette.web.auth._jwt import JwtClaims
-from bolinette.web.auth._provider import NotSupportedTokenError
+from bolinette.web.auth._provider import read_key_id
 from bolinette.web.exceptions import ForbiddenError
 
 if TYPE_CHECKING:
-    from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey, RSAPublicKey
-    from cryptography.hazmat.primitives.asymmetric.types import PrivateKeyTypes, PublicKeyTypes
-    from cryptography.hazmat.primitives.ciphers.aead import AESCCM, AESGCM, AESGCMSIV, AESOCB3, AESSIV, ChaCha20Poly1305
+    from joserfc.jwk import OctKey, RSAKey
 
 BLNT_AUTH_SECTION_NAME = "blntauth"
 
+type EncryptionAlgorithm = Literal["A128GCM", "A192GCM", "A256GCM", "A128CBC-HS256", "A192CBC-HS384", "A256CBC-HS512"]
 
-class SigningNone(BolinetteModel):
-    type: Literal["none"]
+ENCRYPTION_KEY_SIZES: dict[str, int] = {
+    "A128GCM": 16,
+    "A192GCM": 24,
+    "A256GCM": 32,
+    "A128CBC-HS256": 32,
+    "A192CBC-HS384": 48,
+    "A256CBC-HS512": 64,
+}
 
 
-class SigningHmac(BolinetteModel):
+class HmacSigningKey(BolinetteModel):
+    kid: str
     type: Literal["HS256", "HS384", "HS512"]
     key: str | None = None
     key_file: str | None = None
 
 
-class SigningRsa(BolinetteModel):
+class RsaSigningKey(BolinetteModel):
+    kid: str
     type: Literal["RS256", "RS384", "RS512"]
     passphrase: bytes | None = None
     private_key: bytes | None = None
@@ -55,16 +61,26 @@ class SigningRsa(BolinetteModel):
     public_jwk_file: str | None = None
 
 
-class EncryptionConfig(BolinetteModel):
-    type: Literal["AESGCM", "ChaCha20Poly1305", "AESCCM", "AESSIV", "AESOCB3", "AESGCMSIV"]
+class SigningConfig(BolinetteModel):
+    active: str
+    keys: list[Annotated[HmacSigningKey | RsaSigningKey, Field(discriminator="type")]]
+
+
+class EncryptionKey(BolinetteModel):
+    kid: str
+    type: EncryptionAlgorithm
     file: str
-    associated_data: bytes
+
+
+class EncryptionConfig(BolinetteModel):
+    active: str
+    keys: list[EncryptionKey]
 
 
 class BlntAuthSection(BolinetteModel):
     issuer: str
     audience: list[str]
-    signing: SigningNone | SigningHmac | SigningRsa = Field(discriminator="type")
+    signing: SigningConfig
     encryption: EncryptionConfig | None = None
 
 
@@ -106,23 +122,25 @@ class BolinetteJwt:
     refresh_token: str
 
 
+@dataclass(frozen=True, slots=True)
+class _Key:
+    kid: str
+    algorithm: str
+    key: "OctKey | RSAKey"
+
+
 class BlntAuthCryptoImports:
     def __init__(self) -> None:
         try:
-            import jwt
-            import jwt.algorithms
-            import jwt.exceptions
-            from cryptography.hazmat.primitives import serialization
-            from cryptography.hazmat.primitives.asymmetric import rsa
-            from cryptography.hazmat.primitives.ciphers import aead
+            from joserfc import errors, jwe, jwt
+            from joserfc.jwk import OctKey, RSAKey
         except ImportError as err:
-            raise InitError("Library pyjwt is not available, install bolinette-web[auth]") from err
-        self.jwt = jwt.PyJWT()
-        self.jwt_errors = jwt.exceptions
-        self.algorithms = jwt.algorithms
-        self.serialization = serialization
-        self.rsa = rsa
-        self.aead = aead
+            raise InitError("Library joserfc is not available, install bolinette-web[auth]") from err
+        self.jwt = jwt
+        self.jwe = jwe
+        self.errors = errors
+        self.oct_key = OctKey
+        self.rsa_key = RSAKey
 
 
 def resolve_blnt_auth_section(configuration: Configuration) -> ConfigSection[BlntAuthSection]:
@@ -153,14 +171,15 @@ class BolinetteAuthProvider:
         self.login_payload_type: TWrap[Any] = wrap_func(self.transformer.check_user).get_signature_hint(0)
         self.issuer: str = config.issuer
         self.audience: list[str] = config.audience
-        self.algorithm: str = config.signing.type
-        self.passphrase: bytes | None = None
-        self.encode_key: str | bytes | PrivateKeyTypes | None = None
-        self.decode_key: str | bytes | PublicKeyTypes | None = None
-        self.encrypt_cipher: AESGCM | ChaCha20Poly1305 | AESCCM | AESSIV | AESOCB3 | AESGCMSIV | None = None
-        self.cipher_aad: bytes | None = None
-        self._init_sign_method(config)
-        self._init_encrypt_method(config)
+        self.signing_key, self.verifying_keys = self._init_signing(config.signing)
+        self.encryption_key, self.decrypting_keys = self._init_encryption(config.encryption)
+        self.key_ids = tuple(self.verifying_keys if self.encryption_key is None else self.decrypting_keys)
+        self.claims_registry = self.crypto.jwt.JWTClaimsRegistry(
+            iss={"essential": True, "value": self.issuer},
+            aud={"essential": True, "values": self.audience},
+            exp={"essential": True},
+            type={"essential": True, "value": "access"},
+        )
 
     @staticmethod
     def _resolve_transformer(cache: Cache) -> "BlntAuthUserTransformer[Any, dict[str, Any], Any]":
@@ -179,91 +198,100 @@ class BolinetteAuthProvider:
             raise InitError("Bolinette auth: too many token transformer were registered")
         return classes[0]()
 
-    def _init_sign_method(self, config: BlntAuthSection) -> None:
-        match config.signing.type:
-            case "none":
-                pass
-            case "HS256" | "HS384" | "HS512":
-                signing_config = cast(SigningHmac, config.signing)
-                key = signing_config.key
-                if key is None:
-                    keyfile = signing_config.key_file
-                    if keyfile is None:
-                        raise InitError(
-                            "Bolinette auth: HMAC algorithm must specify a "
-                            "'key' or 'key_file' in the 'blntauth' config."
-                        )
-                    key = Path(keyfile).read_text()
-                self.encode_key = self.decode_key = key
-            case "RS256" | "RS384" | "RS512":
-                rsa_config = cast(SigningRsa, config.signing)
-                self.passphrase = rsa_config.passphrase
-                if rsa_config.private_key:
-                    self.encode_key = self._load_private_pem_key(rsa_config.private_key)
-                elif rsa_config.private_key_file:
-                    self.encode_key = self._load_private_pem_key(Path(rsa_config.private_key_file))
-                elif rsa_config.private_jwk_file:
-                    self.encode_key = self._load_private_rsa_jwk_key(Path(rsa_config.private_jwk_file))
-                if self.encode_key is None:
-                    raise InitError(
-                        "Bolinette auth: RSA algorithm must specify a "
-                        "'private_key, 'private_key_file' or 'private_jwk_file' in the 'blntauth' config."
-                    )
-                if rsa_config.public_key:
-                    self.decode_key = self._load_public_pem_key(rsa_config.public_key)
-                elif rsa_config.public_key_file:
-                    self.decode_key = self._load_public_pem_key(Path(rsa_config.public_key_file))
-                elif rsa_config.public_jwk_file:
-                    self.decode_key = self._load_public_rsa_jwk_key(Path(rsa_config.public_jwk_file))
-                if self.decode_key is None:
-                    raise InitError(
-                        "Bolinette auth: RSA algorithm must specify a "
-                        "'public_key, 'public_key_file' or 'public_jwk_file' in the 'blntauth' config."
-                    )
+    @staticmethod
+    def _check_key_ids(kind: str, active: str, kids: list[str]) -> None:
+        if not kids:
+            raise InitError(f"Bolinette auth: the {kind} configuration declares no key.")
+        duplicates = sorted({kid for kid in kids if kids.count(kid) > 1})
+        if duplicates:
+            raise InitError(f"Bolinette auth: duplicate {kind} key ids: {', '.join(duplicates)}.")
+        if active not in kids:
+            raise InitError(f"Bolinette auth: the active {kind} key '{active}' is not declared.")
 
-    def _init_encrypt_method(self, config: BlntAuthSection) -> None:
-        if config.encryption is None:
-            return
-        self.cipher_aad = config.encryption.associated_data
-        match config.encryption.type:
-            case "AESGCM":
-                cipher_cls = self.crypto.aead.AESGCM
-            case "ChaCha20Poly1305":
-                cipher_cls = self.crypto.aead.ChaCha20Poly1305
-            case "AESCCM":
-                cipher_cls = self.crypto.aead.AESCCM
-            case "AESSIV":
-                cipher_cls = self.crypto.aead.AESSIV
-            case "AESOCB3":
-                cipher_cls = self.crypto.aead.AESOCB3
-            case "AESGCMSIV":
-                cipher_cls = self.crypto.aead.AESGCMSIV
-        key = Path(config.encryption.file).read_bytes()
-        self.encrypt_cipher = cipher_cls(key)
+    def _init_signing(self, config: SigningConfig) -> tuple[_Key, dict[str, _Key]]:
+        self._check_key_ids("signing", config.active, [key.kid for key in config.keys])
+        verifying: dict[str, _Key] = {}
+        signing: _Key | None = None
+        for key_config in config.keys:
+            active = key_config.kid == config.active
+            match key_config:
+                case HmacSigningKey():
+                    signer = verifier = self._load_hmac_key(key_config)
+                case RsaSigningKey():
+                    signer, verifier = self._load_rsa_pair(key_config, active)
+            verifying[key_config.kid] = _Key(key_config.kid, key_config.type, verifier)
+            if active:
+                signing = _Key(key_config.kid, key_config.type, signer)
+        assert signing is not None
+        return signing, verifying
 
-    def _load_private_pem_key(self, key: bytes | Path) -> "PrivateKeyTypes":
-        if isinstance(key, Path):
-            key = Path(key).read_bytes()
-        return self.crypto.serialization.load_pem_private_key(key, self.passphrase)
+    def _load_hmac_key(self, config: HmacSigningKey) -> "OctKey":
+        key = config.key
+        if key is None:
+            if config.key_file is None:
+                raise InitError(f"Bolinette auth: HMAC signing key '{config.kid}' must specify a 'key' or 'key_file'.")
+            key = Path(config.key_file).read_text()
+        return self.crypto.oct_key.import_key(key)
 
-    def _load_private_rsa_jwk_key(self, path: Path) -> "RSAPrivateKey":
-        content = Path(path).read_text()
-        key = self.crypto.algorithms.RSAAlgorithm.from_jwk(content)
-        if not isinstance(key, self.crypto.rsa.RSAPrivateKey):
-            raise InitError(f"Bolinette auth: file {path} does not contain a private RSA JWK.")
+    def _load_rsa_pair(self, config: RsaSigningKey, active: bool) -> "tuple[RSAKey, RSAKey]":
+        private_key = self._load_rsa_key(config, "private", required=active)
+        public_key = self._load_rsa_key(config, "public", required=private_key is None)
+        if private_key is None:
+            assert public_key is not None
+            return public_key, public_key
+        if public_key is None:
+            return private_key, self.crypto.rsa_key.import_key(private_key.as_dict(private=False))
+        if private_key.thumbprint() != public_key.thumbprint():
+            raise InitError(f"Bolinette auth: the private and public keys of '{config.kid}' do not form a pair.")
+        return private_key, public_key
+
+    def _load_rsa_key(
+        self, config: RsaSigningKey, side: Literal["private", "public"], *, required: bool
+    ) -> "RSAKey | None":
+        pem: bytes | None = getattr(config, f"{side}_key")
+        pem_file: str | None = getattr(config, f"{side}_key_file")
+        jwk_file: str | None = getattr(config, f"{side}_jwk_file")
+        if pem:
+            key = self.crypto.rsa_key.import_key(pem, password=config.passphrase)
+        elif pem_file:
+            key = self.crypto.rsa_key.import_key(Path(pem_file).read_bytes(), password=config.passphrase)
+        elif jwk_file:
+            key = self.crypto.rsa_key.import_key(json.loads(Path(jwk_file).read_text()))
+        elif required:
+            raise InitError(
+                f"Bolinette auth: RSA signing key '{config.kid}' must specify a "
+                f"'{side}_key', '{side}_key_file' or '{side}_jwk_file'."
+            )
+        else:
+            return None
+        if key.is_private != (side == "private"):
+            raise InitError(f"Bolinette auth: the {side} key of '{config.kid}' is not a {side} RSA key.")
         return key
 
-    def _load_public_pem_key(self, key: bytes | Path) -> "PublicKeyTypes":
-        if isinstance(key, Path):
-            key = Path(key).read_bytes()
-        return self.crypto.serialization.load_pem_public_key(key, self.passphrase)
+    def _init_encryption(self, config: EncryptionConfig | None) -> tuple[_Key | None, dict[str, _Key]]:
+        if config is None:
+            return None, {}
+        self._check_key_ids("encryption", config.active, [key.kid for key in config.keys])
+        keys: dict[str, _Key] = {}
+        for key_config in config.keys:
+            raw = Path(key_config.file).read_bytes()
+            size = ENCRYPTION_KEY_SIZES[key_config.type]
+            if len(raw) != size:
+                raise InitError(
+                    f"Bolinette auth: encryption key '{key_config.kid}' is {key_config.type}, "
+                    f"which needs a {size * 8}-bit key, but {key_config.file} holds {len(raw) * 8} bits."
+                )
+            keys[key_config.kid] = _Key(key_config.kid, key_config.type, self.crypto.oct_key.import_key(raw))
+        return keys[config.active], keys
 
-    def _load_public_rsa_jwk_key(self, path: Path) -> "RSAPublicKey":
-        content = Path(path).read_text()
-        key = self.crypto.algorithms.RSAAlgorithm.from_jwk(content)
-        if not isinstance(key, self.crypto.rsa.RSAPublicKey):
-            raise InitError(f"Bolinette auth: file {path} does not contain a public RSA JWK.")
-        return key
+    def jwks(self) -> dict[str, list[dict[str, Any]]]:
+        return {
+            "keys": [
+                {**key.key.as_dict(private=False), "kid": key.kid, "alg": key.algorithm, "use": "sig"}
+                for key in self.verifying_keys.values()
+                if isinstance(key.key, self.crypto.rsa_key)
+            ]
+        }
 
     def _create_token(
         self,
@@ -273,28 +301,28 @@ class BolinetteAuthProvider:
         additional_fields: dict[str, Any],
         payload: dict[str, Any],
     ) -> str:
-        jwt = self.crypto.jwt.encode(
+        token = self.crypto.jwt.encode(
+            {"alg": self.signing_key.algorithm, "kid": self.signing_key.kid},
             {
                 JwtClaims.Type: type,
-                JwtClaims.IssuedAt: issued_at,
-                JwtClaims.Expires: expires,
+                JwtClaims.IssuedAt: int(issued_at.timestamp()),
+                JwtClaims.Expires: int(expires.timestamp()),
                 JwtClaims.Issuer: self.issuer,
                 JwtClaims.Audience: self.audience,
                 **additional_fields,
                 JwtClaims.Payload: payload,
             },
-            self.encode_key,  # pyright: ignore[reportArgumentType]
-            algorithm=self.algorithm,
+            self.signing_key.key,
+            algorithms=[self.signing_key.algorithm],
         )
-        if self.encrypt_cipher is None or self.cipher_aad is None:
-            return jwt
-        if isinstance(self.encrypt_cipher, self.crypto.aead.AESSIV):
-            nonce = os.urandom(16)
-            ct = self.encrypt_cipher.encrypt(jwt.encode(), [self.cipher_aad, nonce])
-        else:
-            nonce = os.urandom(12)
-            ct = self.encrypt_cipher.encrypt(nonce, jwt.encode(), self.cipher_aad)
-        return "blntauth:" + base64.b64encode(nonce + ct, altchars=b"_-").decode()
+        if self.encryption_key is None:
+            return token
+        return self.crypto.jwe.encrypt_compact(
+            {"alg": "dir", "enc": self.encryption_key.algorithm, "kid": self.encryption_key.kid, "cty": "JWT"},
+            token,
+            self.encryption_key.key,
+            algorithms=["dir", self.encryption_key.algorithm],
+        )
 
     def create_tokens(self, user_info: Any, fresh: bool = True, dt: datetime | None = None) -> BolinetteJwt:
         if dt is None:
@@ -306,31 +334,25 @@ class BolinetteAuthProvider:
         )
 
     def validate(self, token: str) -> Any:
-        token_b = token.encode()
-        if self.encrypt_cipher is not None and self.cipher_aad is not None:
-            if not token_b.startswith(b"blntauth:"):
-                raise NotSupportedTokenError
-            token_b = base64.b64decode(token_b[len("blntauth:") :], altchars=b"_-")
-            if isinstance(self.encrypt_cipher, self.crypto.aead.AESSIV):
-                nonce, token_b = token_b[:16], token_b[16:]
-                token_b = self.encrypt_cipher.decrypt(token_b, [self.cipher_aad, nonce])
-            else:
-                nonce, token_b = token_b[:12], token_b[12:]
-                token_b = self.encrypt_cipher.decrypt(nonce, token_b, self.cipher_aad)
         try:
-            if self.algorithm == "none":
-                jwt_decode_args: dict[str, Any] = {"options": {"verify_signature": False}}
-            else:
-                jwt_decode_args = {"key": self.decode_key, "algorithms": [self.algorithm], "audience": self.audience}
-            jwt: dict[str, Any] | Any = self.crypto.jwt.decode(jwt=token_b, **jwt_decode_args)
-        except self.crypto.jwt_errors.PyJWTError as err:
-            raise ForbiddenError(f"Invalid auth token: {', '.join(err.args)}", "auth.token.invalid") from err
-        if not isinstance(jwt, dict):
-            raise NotSupportedTokenError
-        claims: dict[str, Any] = jwt  # pyright: ignore[reportUnknownVariableType]
-        if JwtClaims.Issuer not in claims or claims[JwtClaims.Issuer] != self.issuer:
-            raise NotSupportedTokenError
-        return self.transformer.user_from_claims(claims.get(JwtClaims.Payload, {}))
+            if self.encryption_key is not None:
+                key = self._find_key(self.decrypting_keys, token)
+                decrypted = self.crypto.jwe.decrypt_compact(token, key.key, algorithms=["dir", key.algorithm])
+                token = (decrypted.plaintext or b"").decode()
+            key = self._find_key(self.verifying_keys, token)
+            decoded = self.crypto.jwt.decode(token, key.key, algorithms=[key.algorithm])
+            self.claims_registry.validate(decoded.claims)
+        except (self.crypto.errors.JoseError, ValueError) as err:
+            raise ForbiddenError(f"Invalid auth token: {err}", "auth.token.invalid") from err
+        return self.transformer.user_from_claims(decoded.claims.get(JwtClaims.Payload, {}))
+
+    @staticmethod
+    def _find_key(keys: dict[str, _Key], token: str) -> _Key:
+        kid = read_key_id(token)
+        key = None if kid is None else keys.get(kid)
+        if key is None:
+            raise ForbiddenError("Invalid auth token: unknown key id", "auth.token.invalid")
+        return key
 
 
 class _BlntAuthLoginController:
@@ -355,7 +377,12 @@ async def _check_blnt_auth_provider(provider: BolinetteAuthProvider) -> None:
     del provider
 
 
-async def _register_login_route(dispatcher: RouteDispatcher, options: BlntAuthOptions) -> None:
+class _BlntAuthJwksController:
+    async def jwks_route(self, provider: BolinetteAuthProvider) -> dict[str, list[dict[str, Any]]]:
+        return provider.jwks()
+
+
+async def _register_auth_routes(dispatcher: RouteDispatcher, options: BlntAuthOptions) -> None:
     dispatcher.add_route(
         wrap_type(_BlntAuthLoginController),
         options.controller_path,
@@ -363,6 +390,14 @@ async def _register_login_route(dispatcher: RouteDispatcher, options: BlntAuthOp
         "POST",
         options.route_path,
     )
+    if options.jwks_path is not None:
+        dispatcher.add_route(
+            wrap_type(_BlntAuthJwksController),
+            options.jwks_path,
+            wrap_func(_BlntAuthJwksController.jwks_route),
+            "GET",
+            "",
+        )
 
 
 def register_blnt_auth(services: ServiceCollection, cache: Cache) -> None:
@@ -372,4 +407,5 @@ def register_blnt_auth(services: ServiceCollection, cache: Cache) -> None:
         services.add_singleton(transformer_cls)
 
     services.add_scoped(_BlntAuthLoginController)
-    startup(cache=cache)(_register_login_route)
+    services.add_scoped(_BlntAuthJwksController)
+    startup(cache=cache)(_register_auth_routes)

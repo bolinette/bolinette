@@ -140,7 +140,7 @@ class TestBlntAuthWiring:
         assert not services.is_registered(BolinetteAuthProvider)
 
     async def test_options_register_the_provider(self, cache: Cache, env_folder: Path) -> None:
-        blnt_auth_env(env_folder, 'type = "HS256"\nkey = "0123456789abcdef0123456789abcdef"')
+        blnt_auth_env(env_folder, 'kid = "main"\ntype = "HS256"\nkey = "0123456789abcdef0123456789abcdef"')
         _transformer(cache)
         services = ServiceCollection()
 
@@ -193,7 +193,7 @@ class TestDeduplication:
         @auth_provider(cache=cache)
         @controller("dual", cache=cache)
         class Dual(Controller):
-            issuer = "dual"
+            key_ids = ("dual",)
 
             @get("")
             async def index(self) -> str:

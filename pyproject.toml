@@ -101,6 +101,7 @@ known-first-party = ["bolinette"]
 "**/__init__.py" = ["unsorted-imports"]
 "**/__main__.py" = ["print"]
 "**/_bundled/*" = ["print"]
+"**/_commands/*" = ["print"]
 "scripts/*" = ["print"]
 "tests/**" = ["blocking-path-method-in-async-function", "unnecessary-lambda", "unnecessary-dunder-call", "class-as-data-structure"]
 
